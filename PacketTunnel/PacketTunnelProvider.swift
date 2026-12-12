@@ -31,12 +31,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var freezeEnabled: Bool = false
     private var domains: [String] = []
 
-#if swift(>=6.2)
-    // Xcode 26+ SDKs (iOS 26/27): NSDictionary<NSString *, id> imports as
-    // [String: NSObject] and the completion handler is @Sendable. The async
-    // startTunnel adaptation is compiler-generated for *calls* and cannot be
-    // overridden, so the classic completion-handler form is used on every
-    // SDK generation.
+    // The overridable method keeps its completion-handler form on every SDK
+    // generation (the async variant is a compiler adaptation for *calls* and
+    // cannot be overridden). Xcode 26+ SDKs import NSDictionary<NSString *, id>
+    // as [String: NSObject] and mark the handler @Sendable; with
+    // SWIFT_VERSION=5.0 the [String: Any] form no longer matches, so this
+    // override follows the current SDK's declaration verbatim — that is the
+    // form the iOS 26.5 SDK declares and what CI builds against.
     override func startTunnel(options: [String: NSObject]? = nil,
                               completionHandler: @escaping @Sendable (Error?) -> Void) {
         Task {
@@ -48,21 +49,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
     }
-#else
-    // Xcode 16 SDK (iOS 18): classic import — [String: Any] options, plain
-    // escaping handler.
-    override func startTunnel(options: [String: Any]?,
-                              completionHandler: @escaping (Error?) -> Void) {
-        Task {
-            do {
-                try await startTunnelCommon()
-                completionHandler(nil)
-            } catch {
-                completionHandler(error)
-            }
-        }
-    }
-#endif
 
     /// Shared bring-up for both SDK generations: claims only the synthetic
     /// capture range, installs DNS settings and starts the packet loop.

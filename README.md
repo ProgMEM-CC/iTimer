@@ -24,8 +24,12 @@ generations.
 
 ## Requirements
 
-- macOS with Xcode 16 or later (iOS 18 SDK); Xcode 26 works too (CI builds
-  on its iOS 26 SDK)
+- macOS with Xcode 26 or later (iOS 26 SDK) — CI builds on Xcode 26.6. The
+  `iTimer-FreeSign` scheme (app only) also builds on Xcode 16 / iOS 18 SDK;
+  the `iTimer-Full` scheme embeds the `PacketTunnel` extension, whose
+  `startTunnel` override follows the current SDK declaration
+  (`[String: NSObject]` options, `@Sendable` handler) and therefore needs the
+  iOS 26 SDK.
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`
 
 ## Building
