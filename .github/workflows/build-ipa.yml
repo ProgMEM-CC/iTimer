@@ -18,18 +18,20 @@ jobs:
 
       - name: Show SDK capability diagnostics
         # Dump the NetworkExtension override points from the toolchain's
-        # prebuilt Swift modules (Xcode 26 keeps swiftinterfaces there, not
-        # in the SDK) so any future API drift is visible in the build log.
+        # prebuilt Swift modules so any future API drift is visible in the
+        # build log. Xcode 26 keeps the interface in
+        # prebuilt-modules/<v>/<Module>.swiftmodule/arm64e-apple-ios.swiftinterface.
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           TC_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"
-          IFACE="$(find "$TC_LIB" -name "NetworkExtension.swiftinterface" 2>/dev/null | head -1)"
+          IFACE="$(find "$TC_LIB" -path "*NetworkExtension.swiftmodule*" -name "*.swiftinterface" 2>/dev/null | head -1)"
           if [ -n "$IFACE" ]; then
+            echo "interface: $IFACE"
             grep -n "func startTunnel\|func stopTunnel\|tunnelRemoteAddress" "$IFACE" | head -20
           else
             echo "swiftinterface not found — listing toolchain module dirs"
-            find "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" -maxdepth 3 -name "*NetworkExtension*" 2>/dev/null | head -10
+            find "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" -maxdepth 4 -iname "*networkextension*" 2>/dev/null | head -10
           fi
 
       - name: Build both unsigned IPAs and the source archive

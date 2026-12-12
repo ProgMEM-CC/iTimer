@@ -32,15 +32,25 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var domains: [String] = []
 
 #if swift(>=6.2)
-    // Xcode 26+ SDKs (iOS 26.5): startTunnel is async-only, takes NSObject
-    // options and spells the IPv4 settings property `ipv4Settings`. Xcode 27
-    // keeps this branch.
-    override func startTunnel(options: [String: NSObject]? = nil) async throws {
-        try await startTunnelCommon()
+    // Xcode 26+ SDKs (iOS 26/27): NSDictionary<NSString *, id> imports as
+    // [String: NSObject] and the completion handler is @Sendable. The async
+    // startTunnel adaptation is compiler-generated for *calls* and cannot be
+    // overridden, so the classic completion-handler form is used on every
+    // SDK generation.
+    override func startTunnel(options: [String: NSObject]? = nil,
+                              completionHandler: @escaping @Sendable (Error?) -> Void) {
+        Task {
+            do {
+                try await startTunnelCommon()
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
+        }
     }
 #else
-    // Xcode 16 SDK (iOS 18): classic completion-handler form; the shared
-    // async body runs in a Task.
+    // Xcode 16 SDK (iOS 18): classic import — [String: Any] options, plain
+    // escaping handler.
     override func startTunnel(options: [String: Any]?,
                               completionHandler: @escaping (Error?) -> Void) {
         Task {
