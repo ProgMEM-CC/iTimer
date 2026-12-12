@@ -2,7 +2,8 @@ import Foundation
 import NetworkExtension
 
 /// Manages the NETunnelProviderManager configuration for VPN Interceptor mode
-/// (iTimer-Full build). Loads or creates the saved manager, applies the
+/// (needs the embedded PacketTunnel extension, present unless the install
+/// channel stripped it). Loads or creates the saved manager, applies the
 /// current settings and starts / stops the tunnel.
 @MainActor
 final class InterceptorManager: ObservableObject {

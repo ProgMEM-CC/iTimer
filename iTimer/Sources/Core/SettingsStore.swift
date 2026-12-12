@@ -28,7 +28,8 @@ enum EngineMode: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Whether this mode requires the PacketTunnel extension build (iTimer-Full).
+    /// Whether this mode requires the PacketTunnel extension to be present
+    /// (it ships in the merged IPA; free-Apple-ID sideload tools strip it).
     var requiresFullBuild: Bool { self == .vpnInterceptor }
 }
 

@@ -54,7 +54,16 @@ final class PairingStore: ObservableObject {
 
     // MARK: Import
 
-    func importFile(at url: URL) throws {
+    /// Imports and validates a pairing file. Returns a human-readable
+    /// confirmation (with any warning appended) for the Settings alert.
+    ///
+    /// Structural failures (unreadable file, not a plist, missing required
+    /// keys) throw. A host key whose encoding SecKey does not recognize does
+    /// NOT block the import: the PEMs are stored verbatim and the identity is
+    /// rebuilt at push time, where a real failure surfaces in the sync log
+    /// with its exact reason — rejecting a valid record here made the picker
+    /// look broken.
+    func importFile(at url: URL) throws -> String {
         let needsAccess = url.startAccessingSecurityScopedResource()
         defer { if needsAccess { url.stopAccessingSecurityScopedResource() } }
 
@@ -91,15 +100,21 @@ final class PairingStore: ObservableObject {
         let rootCert   = try pemString(decoded["RootCertificate"], label: "RootCertificate")
         let deviceCert = try pemString(decoded["DeviceCertificate"], label: "DeviceCertificate")
 
-        // Validate that the host identity actually parses into Sec objects.
-        guard let _ = Self.identity(hostCertificatePEM: hostCert, hostPrivateKeyPEM: hostKey) else {
-            throw PairingImportError.notAPlist
-        }
-
         let deviceName = (decoded["DeviceName"] as? String) ?? "Paired Device"
         let udid = (decoded["UDID"] as? String)
             ?? (decoded["SerialNumber"] as? String)
             ?? "Unknown UDID"
+
+        // Probe the host identity so encoding problems surface early — but
+        // only as a warning. SecKeyCreateWithData rejects some legal wrappings
+        // (PKCS#8 variants, tool-specific exports); the improved parser below
+        // covers the common ones and push time reports any real residue.
+        let message: String
+        if Self.identity(hostCertificatePEM: hostCert, hostPrivateKeyPEM: hostKey) == nil {
+            message = "Pairing file imported for \(deviceName) — but the host private key uses an unrecognized encoding; clock pushes may fail until the record is re-exported."
+        } else {
+            message = "Pairing file imported for \(deviceName)."
+        }
 
         let rec = PairingRecord(
             deviceName: deviceName,
@@ -118,7 +133,8 @@ final class PairingStore: ObservableObject {
         record = rec
         lastError = nil
         SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
-                                        message: "Pairing file imported for \(deviceName)"))
+                                        message: message))
+        return message
     }
 
     func deletePairing() {
@@ -131,7 +147,9 @@ final class PairingStore: ObservableObject {
     // MARK: Plist decoding
 
     /// Accepts XML and binary plists, plus bare-bones sudu / pymobiledevice3
-    /// JSON variants that embed the same keys.
+    /// JSON variants that embed the same keys. Key lookup is case-sensitive
+    /// per the plist spec, but the JSON fallback tolerates the camelCase
+    /// spellings some exporters use (hostCertificate, systemBUID, …).
     nonisolated static func decodePairingPlist(data: Data) throws -> [String: Any] {
         var format = PropertyListSerialization.PropertyListFormat.xml
         if let dict = try? PropertyListSerialization.propertyList(
@@ -146,7 +164,19 @@ final class PairingStore: ObservableObject {
         }
         // JSON fallback (some pymobiledevice3 exports)
         if let obj = try? JSONSerialization.jsonObject(with: data),
-           let dict = obj as? [String: Any] {
+           var dict = obj as? [String: Any] {
+            // Normalize camelCase / lower-case JSON spellings to the canonical
+            // plist keys the rest of the importer expects.
+            let canonical: [String: String] = [
+                "hostid": "HostID", "systembuid": "SystemBUID",
+                "hostcertificate": "HostCertificate", "hostprivatekey": "HostPrivateKey",
+                "rootcertificate": "RootCertificate", "devicecertificate": "DeviceCertificate",
+                "devicename": "DeviceName", "udid": "UDID", "serialnumber": "SerialNumber",
+                "wifimacaddress": "WiFiMACAddress",
+            ]
+            for (raw, normalized) in canonical where dict[raw] != nil && dict[normalized] == nil {
+                dict[normalized] = dict[raw]
+            }
             return dict
         }
         throw PairingImportError.notAPlist
@@ -180,10 +210,14 @@ final class PairingStore: ObservableObject {
     /// can be formed, then located by matching the certificate.
     /// Returns nil when either does not parse or no identity can be formed.
     nonisolated static func identity(hostCertificatePEM: String, hostPrivateKeyPEM: String) -> SecIdentity? {
-        guard let cert = Self.certificate(fromPEM: hostCertificatePEM),
-              let key  = Self.privateKey(fromPEM: hostPrivateKeyPEM) else { return nil }
+        let cert = Self.certificate(fromPEM: hostCertificatePEM)
+        guard let cert else { return nil }
+        guard let key = Self.privateKey(fromPEM: hostPrivateKeyPEM) else { return nil }
+        return Self.identity(cert: cert, key: key)
+    }
 
-        // Remove stale copies, then add both to the keychain.
+    /// Keychain-backed identity formation shared by both call paths.
+    private nonisolated static func identity(cert: SecCertificate, key: SecKey) -> SecIdentity? {
         SecItemDelete([kSecClass as String: kSecClassCertificate,
                        kSecValueRef as String: cert] as [String: Any] as CFDictionary)
         SecItemDelete([kSecClass as String: kSecClassKey,
@@ -223,20 +257,58 @@ final class PairingStore: ObservableObject {
     nonisolated static func privateKey(fromPEM pem: String) -> SecKey? {
         let der = Self.derFromPEM(pem)
         guard !der.isEmpty else { return nil }
-        // Modern Security.framework API: build the key directly from DER data.
-        // Lockdown pairing keys are RSA; fall back to EC if the header says so.
-        let isEC = pem.contains("EC PRIVATE KEY") || pem.contains("ECDSA")
+        // Pairing host keys are RSA by default; some tooling exports EC. The
+        // PEM label is a hint only (DER-wrapped records carry the plist key
+        // name, not the real algorithm), so both types are tried — preferred
+        // order first, then PKCS#8-stripped retries.
+        let looksEC = pem.contains("EC PRIVATE KEY") || pem.contains("ECDSA")
+        let types: [CFString] = looksEC
+            ? [kSecAttrKeyTypeEC, kSecAttrKeyTypeRSA]
+            : [kSecAttrKeyTypeRSA, kSecAttrKeyTypeEC]
+        for type in types {
+            if let key = Self.secKey(fromDER: der, type: type) { return key }
+        }
+        // Newer exports wrap the key in PKCS#8 PrivateKeyInfo; SecKey wants
+        // the bare PKCS#1/SEC1 bytes inside. Strip and retry both orders.
+        if let inner = Self.stripPKCS8Header(der) {
+            for type in types {
+                if let key = Self.secKey(fromDER: inner, type: type) { return key }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func secKey(fromDER der: Data, type: CFString) -> SecKey? {
         let attributes: [String: Any] = [
-            kSecAttrKeyType as String: isEC ? kSecAttrKeyTypeEC : kSecAttrKeyTypeRSA,
+            kSecAttrKeyType as String: type,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
         ]
         var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(der as CFData,
-                                              attributes as CFDictionary,
-                                              &error) else {
-            return nil
-        }
-        return key
+        return SecKeyCreateWithData(der as CFData, attributes as CFDictionary, &error)
+    }
+
+    /// Minimal DER walk over a PKCS#8 PrivateKeyInfo:
+    /// `SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING innerKey }`.
+    /// Returns the inner key bytes, or nil when the input is not PKCS#8.
+    private nonisolated static func stripPKCS8Header(_ der: Data) -> Data? {
+        let bytes = [UInt8](der)
+        guard bytes.count > 30, bytes[0] == 0x30 else { return nil }
+        // Only strip when the AlgorithmIdentifier advertises RSA
+        // (OID 1.2.840.113549.1.1.1) or EC — otherwise this is not a wrap we
+        // understand and nil keeps the caller on its original path.
+        let rsaOID = Data([0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01])
+        let ecOID  = Data([0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01])
+        guard der.range(of: rsaOID) != nil || der.range(of: ecOID) != nil else { return nil }
+        var idx = bytes[1] & 0x80 != 0 ? 2 + Int(bytes[1] & 0x7F) : 2
+        guard idx < bytes.count, bytes[idx] == 0x02 else { return nil }   // version INTEGER
+        idx += 2 + Int(bytes[idx + 1])
+        guard idx < bytes.count, bytes[idx] == 0x30 else { return nil }   // AlgorithmIdentifier
+        idx += 2 + Int(bytes[idx + 1])
+        guard idx < bytes.count, bytes[idx] == 0x04 else { return nil }   // OCTET STRING
+        let len = Int(bytes[idx + 1])
+        idx += 2
+        guard len > 0, idx + len <= bytes.count else { return nil }
+        return der.subdata(in: idx..<(idx + len))
     }
 
     nonisolated static func derFromPEM(_ pem: String) -> Data {

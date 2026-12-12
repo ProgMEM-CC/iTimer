@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # iTimer build pipeline.
 #
-#   ./Scripts/build.sh            → xcodegen + unsigned IPAs for both schemes
-#   ./Scripts/build.sh freesign   → iTimer-FreeSign-unsigned.ipa only
-#   ./Scripts/build.sh full       → iTimer-Full-unsigned.ipa only
-#   ./Scripts/build.sh src        → iTimer-src.zip only
+#   ./Scripts/build.sh        → xcodegen + merged iTimer-unsigned.ipa + source zip
+#   ./Scripts/build.sh ipa    → iTimer-unsigned.ipa only
+#   ./Scripts/build.sh src    → iTimer-src.zip only
 #
-# Requirements: macOS with Xcode 26+ (iOS 26 SDK; CI uses Xcode 26.6).
-# The iTimer-FreeSign scheme also builds on Xcode 16 (iOS 18 SDK);
-# iTimer-Full (PacketTunnel) needs the iOS 26 SDK. `xcodegen`:
-# brew install xcodegen. Runs entirely with code signing disabled.
+# Requirements: macOS with Xcode 26+ (iOS 26 SDK; CI uses Xcode 26.6) — the
+# PacketTunnel extension's `startTunnel` override follows the current SDK
+# declaration. `xcodegen`: brew install xcodegen. The single scheme builds
+# with code signing fully disabled; app + extension are merged into ONE IPA
+# that serves every downstream signing channel (TrollStore, paid, enterprise,
+# or free Apple ID tools that re-sign and drop the extension).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,7 +18,7 @@ ROOT="$(pwd)"
 BUILD="$ROOT/build"
 OUT="$ROOT/out"
 
-command -v xcodebuild >/dev/null 2>&1 || { echo "ERROR: xcodebuild not found. Install Xcode 15+."; exit 1; }
+command -v xcodebuild >/dev/null 2>&1 || { echo "ERROR: xcodebuild not found. Install Xcode 26+."; exit 1; }
 
 mkdir -p "$OUT"
 
@@ -57,9 +58,10 @@ xcodegen_project() {
   fi
 }
 
-# $1 = scheme, $2 = .app name produced by the scheme
+# Builds the single iTimer scheme (app + PacketTunnel extension) and
+# packages the merged unsigned IPA.
 unsigned_ipa() {
-  local scheme="$1" app_name="$2"
+  local scheme="iTimer" app_name="iTimer.app"
   echo "▸ Building scheme $scheme (generic/platform=iOS, no code signing)…"
   rm -rf "$BUILD/$scheme"
   xcodebuild -project iTimer.xcodeproj \
@@ -76,29 +78,24 @@ unsigned_ipa() {
   [ -n "$app" ] || { echo "ERROR: no .app produced for $scheme"; exit 1; }
   local payload="$BUILD/$scheme/Payload"; rm -rf "$payload"; mkdir -p "$payload"
   cp -R "$app" "$payload/"
-  local ipa="$OUT/${scheme}-unsigned.ipa"
+  local ipa="$OUT/iTimer-unsigned.ipa"
   rm -f "$ipa"
   (cd "$payload/.." && zip -r -X "$ipa" Payload >/dev/null)
   echo "  ✓ $ipa"
 }
 
 case "${1:-all}" in
-  src)    make_src_zip ;;
-  freesign)
+  src)  make_src_zip ;;
+  ipa)
     xcodegen_project
-    unsigned_ipa iTimer-FreeSign "iTimer-FreeSign.app"
-    ;;
-  full)
-    xcodegen_project
-    unsigned_ipa iTimer-Full "iTimer.app"
+    unsigned_ipa
     ;;
   all)
     xcodegen_project
-    unsigned_ipa iTimer-FreeSign "iTimer-FreeSign.app"
-    unsigned_ipa iTimer-Full "iTimer.app"
+    unsigned_ipa
     make_src_zip
     ;;
-  *) echo "usage: $0 [all|freesign|full|src]"; exit 1 ;;
+  *) echo "usage: $0 [all|ipa|src]"; exit 1 ;;
 esac
 
 echo

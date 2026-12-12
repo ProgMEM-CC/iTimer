@@ -2,38 +2,54 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-/// Settings ▸ Routing, Imports & Engine Settings.
+/// Settings ▸ Imports, Routing & Engine Settings.
+///
+/// UI note: there is exactly ONE `.fileImporter` on this view, driven by
+/// `importKind`. Attaching two `.fileImporter` modifiers to the same view
+/// (the earlier layout) is a known SwiftUI defect — the second sheet
+/// silently fails to present, which is why the pairing picker appeared
+/// dead. One modifier presenting with per-kind content types is the fix.
 struct SettingsView: View {
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var pairing: PairingStore
     @EnvironmentObject private var tunnel: TunnelMonitor
     @EnvironmentObject private var syncEngine: LockdownSyncEngine
+    @EnvironmentObject private var ntp: NTPServerEngine
 
-    @State private var showingPairingImporter = false
-    @State private var showingDomainImporter = false
+    /// Which file the single importer is presenting for. Non-nil while the
+    /// sheet is up; set BEFORE `showingImporter` flips true and cleared in
+    /// the completion so the kind always survives the round-trip.
+    private enum ImportKind {
+        case pairing
+        case domains
+    }
+
+    @State private var showingImporter = false
+    @State private var importKind: ImportKind?
     @State private var importMessage: String?
     @State private var showingDomainEditor = false
     @State private var showingDeletePairingConfirm = false
+    @State private var snippetProxy: ProxyApp = .shadowrocket
 
     var body: some View {
         Form {
-            engineSection
             importSection
+            engineSection
             modeSpecificSections
             backgroundSection
             aboutSection
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $showingPairingImporter,
-                      allowedContentTypes: Self.pairingTypes,
+        .onChange(of: settings.ntpPort) { _ in restartNTPIfNeeded() }
+        .onChange(of: settings.ntpBind) { _ in restartNTPIfNeeded() }
+        // The ONE file importer for both import buttons (see class comment).
+        .fileImporter(isPresented: $showingImporter,
+                      allowedContentTypes: activeImportTypes,
                       allowsMultipleSelection: false) { result in
-            handlePairingImport(result)
-        }
-        .fileImporter(isPresented: $showingDomainImporter,
-                      allowedContentTypes: Self.domainTypes,
-                      allowsMultipleSelection: false) { result in
-            handleDomainImport(result)
+            let kind = importKind ?? .pairing
+            importKind = nil
+            handleImport(kind, result)
         }
         .alert("Delete Pairing File", isPresented: $showingDeletePairingConfirm) {
             Button("Delete", role: .destructive) { pairing.deletePairing() }
@@ -67,14 +83,10 @@ struct SettingsView: View {
             .tint(DesignSystem.accent)
 
             if settings.engineMode == .vpnInterceptor {
-                Text("The VPN Interceptor needs the iTimer-Full build (TrollStore, paid developer or enterprise signing) and the network-extension entitlement.")
+                Text("The VPN Interceptor needs the network-extension entitlement, granted by TrollStore, paid developer or enterprise signing.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
-
-            LabeledRow(label: "Active mode", value: settings.engineMode.title)
-            LabeledRow(label: "Free Apple ID compatible",
-                       value: settings.engineMode.requiresFullBuild ? "No — needs Full build" : "Yes")
         } header: {
             SectionHeader(title: "Routing & Sync Engine")
         } footer: {
@@ -108,21 +120,45 @@ struct SettingsView: View {
         }
     }
 
+    /// Port / bind changes apply live: restart the listener while it runs.
+    private func restartNTPIfNeeded() {
+        guard settings.engineMode == .ntpServer, ntp.isRunning else { return }
+        ntp.start(port: settings.ntpPort, bind: settings.ntpBind.host)
+    }
+
     // MARK: Imports
 
+    /// Pairing records come as `.mobiledevicepairing`, `.plist`, `.xml` or
+    /// extension-less exports, so the type list is permissive: a declared
+    /// custom type for the native extension plus `.data` keeps every real
+    /// pairing file selectable instead of greyed out in Files.
     private static let pairingTypes: [UTType] = {
-        var types: [UTType] = [.xml, .propertyList]
-        if let mobile = UTType(filenameExtension: "mobiledevicepairing") { types.append(mobile) }
+        var types: [UTType] = [.xml, .propertyList, .data]
+        if let mobile = UTType(filenameExtension: "mobiledevicepairing") ?? UTType("com.itimer.lockdown-pairing") {
+            types.insert(mobile, at: 0)
+        }
         return types
     }()
 
-    private static let domainTypes: [UTType] = [.plainText, .json]
+    /// Domain lists: `.txt` / `.list` / `.json` exports from any tool.
+    private static let domainTypes: [UTType] = {
+        var types: [UTType] = [.plainText, .json, .data]
+        if let list = UTType(filenameExtension: "list") {
+            types.insert(list, at: 0)
+        }
+        return types
+    }()
+
+    private var activeImportTypes: [UTType] {
+        importKind == .domains ? Self.domainTypes : Self.pairingTypes
+    }
 
     private var importSection: some View {
         Section {
             // Pairing file
             Button {
-                showingPairingImporter = true
+                importKind = .pairing
+                showingImporter = true
             } label: {
                 Label("Import Pairing File", systemImage: "square.and.arrow.down")
                     .foregroundColor(.primary)
@@ -140,9 +176,12 @@ struct SettingsView: View {
                     LabeledRow(label: "HostID", value: Self.shortened(rec.hostID))
                     LabeledRow(label: "System BUID", value: Self.shortened(rec.systemBUID))
                     HStack {
-                        Button("Replace") { showingPairingImporter = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        Button("Replace") {
+                            importKind = .pairing
+                            showingImporter = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         Button(role: .destructive) { showingDeletePairingConfirm = true } label: {
                             Text("Delete")
                         }
@@ -156,7 +195,8 @@ struct SettingsView: View {
 
             // Domain list
             Button {
-                showingDomainImporter = true
+                importKind = .domains
+                showingImporter = true
             } label: {
                 Label("Import Time Server / Domain List", systemImage: "square.and.arrow.down")
                     .foregroundColor(.primary)
@@ -325,7 +365,7 @@ struct SettingsView: View {
             } header: {
                 SectionHeader(title: "NTP Server (RFC 5905)")
             } footer: {
-                SectionFooter(text: "Replies to 48-byte NTPv3/NTPv4 requests with LI=0, Mode=4, Stratum as chosen, and 64-bit NTP-epoch timestamps from the virtual clock.")
+                SectionFooter(text: "Replies to 48-byte NTPv3/NTPv4 requests with LI=0, Mode=4, Stratum as chosen, and 64-bit NTP-epoch timestamps from the virtual clock. Port and bind changes apply immediately.")
             }
 
             Section {
@@ -357,8 +397,6 @@ struct SettingsView: View {
         }
     }
 
-    @State private var snippetProxy: ProxyApp = .shadowrocket
-
     private var snippetText: String {
         RoutingSnippet.snippet(for: snippetProxy,
                                domains: settings.ntpDomains,
@@ -369,9 +407,8 @@ struct SettingsView: View {
     private static let ntpPortChoices: [UInt16] = [12300, 123, 8123, 9123]
 
     private var serverStatus: String {
-        let engine = NTPServerEngine.shared
-        if engine.isRunning {
-            return "Listening on \(engine.bindHost):\(engine.boundPort)"
+        if ntp.isRunning {
+            return "Listening on \(ntp.bindHost):\(ntp.boundPort)"
         }
         return "Stopped"
     }
@@ -379,49 +416,30 @@ struct SettingsView: View {
     // MARK: Mode 3: VPN interceptor
 
     private var interceptorSections: some View {
-        Group {
-            Section {
-                Toggle("Enable VPN Interceptor", isOn: interceptorBinding)
-                    .tint(DesignSystem.accent)
-                LabeledRow(label: "Tunnel status", value: interceptorStatusText)
-                LabeledRow(label: "Domains captured", value: "\(settings.ntpDomains.count)")
-                LabeledRow(label: "Build", value: Self.buildFlavor)
-                if settings.interceptorEnabled && !Self.hasTunnelCapability {
-                    HStack {
-                        StatusBadge(text: "Extension unavailable", kind: .warning)
-                        Spacer()
-                    }
-                    Text("This iTimer build does not include the PacketTunnel extension or the network-extension entitlement. Install iTimer-Full via TrollStore or a paid/enterprise signing to use interception.")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
+        Section {
+            Toggle("Enable VPN Interceptor", isOn: interceptorBinding)
+                .tint(DesignSystem.accent)
+            LabeledRow(label: "Tunnel status", value: interceptorStatusText)
+            LabeledRow(label: "Domains captured", value: "\(settings.ntpDomains.count)")
+            LabeledRow(label: "Extension", value: extensionStatusText)
+            if settings.interceptorEnabled && !Self.hasTunnelCapability {
+                HStack {
+                    StatusBadge(text: "Extension unavailable", kind: .warning)
+                    Spacer()
                 }
-            } header: {
-                SectionHeader(title: "VPN Interceptor Mode")
-            } footer: {
-                SectionFooter(text: "Intercepts DNS for the domain list and UDP port 123 inside iTimer via a NEPacketTunnelProvider, sharing state through the App Group group.com.itimer.shared. Requires iTimer-Full.")
+                Text("The PacketTunnel extension is missing from this install — free-Apple-ID sideload tools strip it when re-signing. Use TrollStore or a paid/enterprise signing with the network-extension entitlement to enable interception.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             }
-
-            // Interceptor still benefits from the shared drift threshold.
-            Section {
-                Stepper(value: $settings.driftThreshold, in: 0.5...30, step: 0.5) {
-                    HStack {
-                        Text("Drift threshold")
-                        Spacer()
-                        Text("\(settings.driftThreshold, specifier: "%.1f") s")
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-            } header: {
-                SectionHeader(title: "Drift")
-            } footer: {
-                SectionFooter(text: "Used by the drift monitor regardless of engine mode.")
-            }
+        } header: {
+            SectionHeader(title: "VPN Interceptor Mode")
+        } footer: {
+            SectionFooter(text: "Intercepts DNS for the domain list and UDP port 123 inside iTimer via a NEPacketTunnelProvider, sharing state through the App Group group.com.itimer.shared.")
         }
     }
 
     /// Binding that starts/stops the NETunnelProvider when the user flips the
-    /// interceptor toggle (iTimer-Full build only).
+    /// interceptor toggle (requires the embedded extension).
     private var interceptorBinding: Binding<Bool> {
         Binding(get: { settings.interceptorEnabled },
                 set: { newValue in
@@ -442,7 +460,7 @@ struct SettingsView: View {
     }
 
     /// Whether this binary embeds the PacketTunnel extension: the app bundle
-    /// contains a PlugIns/*.appex directory in iTimer-Full builds.
+    /// contains a PlugIns/*.appex directory.
     private static var hasTunnelCapability: Bool {
         guard let plugins = Bundle.main.builtInPlugInsURL,
               let contents = try? FileManager.default.contentsOfDirectory(
@@ -450,9 +468,8 @@ struct SettingsView: View {
         return contents.contains { $0.pathExtension == "appex" }
     }
 
-    /// "iTimer-Full" when the extension is embedded, "iTimer-FreeSign" otherwise.
-    private static var buildFlavor: String {
-        hasTunnelCapability ? "iTimer-Full" : "iTimer-FreeSign"
+    private var extensionStatusText: String {
+        Self.hasTunnelCapability ? "Embedded" : "Stripped / unavailable"
     }
 
     // MARK: Background keep-alive
@@ -539,7 +556,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section {
             LabeledRow(label: "Version", value: appVersion)
-            LabeledRow(label: "Build", value: Self.buildFlavor)
+            LabeledRow(label: "Build", value: Self.hasTunnelCapability ? "iTimer (with extension)" : "iTimer (no extension)")
             LabeledRow(label: "App Group", value: SharedStore.isAppGroupAvailable ? "group.com.itimer.shared" : "Unavailable (standard defaults)")
         } header: {
             SectionHeader(title: "About")
@@ -550,47 +567,47 @@ struct SettingsView: View {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0"
     }
 
-    // MARK: Import handlers
+    // MARK: Import handling
 
-    private func handlePairingImport(_ result: Result<[URL], Error>) {
+    private func handleImport(_ kind: ImportKind, _ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
             guard let url = urls.first else { return }
-            do {
-                try pairing.importFile(at: url)
-                importMessage = nil
-            } catch {
-                importMessage = error.localizedDescription
-                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                                message: "Pairing import failed: \(error.localizedDescription)"))
+            switch kind {
+            case .pairing: handlePairingImport(url)
+            case .domains: handleDomainImport(url)
             }
         case .failure(let error):
             importMessage = error.localizedDescription
         }
     }
 
-    private func handleDomainImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let secured = url.startAccessingSecurityScopedResource()
-            defer { if secured { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let parsed = DomainListParser.parse(data: data)
-                guard !parsed.domains.isEmpty else {
-                    importMessage = "No domains found in the file."
-                    return
-                }
-                settings.ntpDomains = parsed.domains
-                importMessage = nil
-                SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .success,
-                                                message: "Imported \(parsed.domains.count) NTP domains"))
-            } catch {
-                importMessage = "Could not read the file: \(error.localizedDescription)"
-            }
-        case .failure(let error):
+    private func handlePairingImport(_ url: URL) {
+        do {
+            importMessage = try pairing.importFile(at: url)
+        } catch {
             importMessage = error.localizedDescription
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                            message: "Pairing import failed: \(error.localizedDescription)"))
+        }
+    }
+
+    private func handleDomainImport(_ url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let parsed = DomainListParser.parse(data: data)
+            guard !parsed.domains.isEmpty else {
+                importMessage = "No domains found in the file."
+                return
+            }
+            settings.ntpDomains = parsed.domains
+            importMessage = "Imported \(parsed.domains.count) NTP domains."
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .success,
+                                            message: "Imported \(parsed.domains.count) NTP domains"))
+        } catch {
+            importMessage = "Could not read the file: \(error.localizedDescription)"
         }
     }
 

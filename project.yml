@@ -17,27 +17,13 @@ settings:
     MARKETING_VERSION: "1.0.0"
     DEVELOPMENT_TEAM: ""
 targets:
-  # ── Free-sign app: single target, zero restricted entitlements ──────────
-  iTimer-FreeSign:
-    type: application
-    platform: iOS
-    sources:
-      - path: iTimer/Sources
-      - path: iTimer/Resources/Assets.xcassets
-    settings:
-      base:
-        PRODUCT_NAME: iTimer-FreeSign
-        PRODUCT_BUNDLE_IDENTIFIER: com.itimer.freesign
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: "NO"
-        CODE_SIGNING_ALLOWED: "NO"
-        GENERATE_INFOPLIST_FILE: "NO"
-        INFOPLIST_FILE: iTimer/Info/iTimer-Info.plist
-        TARGETED_DEVICE_FAMILY: "1,2"
-        ENABLE_PREVIEWS: "YES"
-        SWIFT_EMIT_LOC_STRINGS: "NO"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-  # ── Full app: embeds the PacketTunnel network extension ────────────────
+  # ── Single app target, embeds the PacketTunnel network extension ─────────
+  # One merged build: Engine 1 (lockdownd) and Engine 2 (NTP server) work
+  # under any signing; Engine 3 (VPN interceptor) activates when the signing
+  # grants the network-extension entitlement (TrollStore / paid / enterprise).
+  # Free-Apple-ID sideload tools re-sign and strip the unentitled .appex
+  # automatically; the app detects the missing extension and degrades
+  # gracefully, so the same IPA serves every signing channel.
   iTimer:
     type: application
     platform: iOS
@@ -61,7 +47,7 @@ targets:
         ENABLE_PREVIEWS: "YES"
         SWIFT_EMIT_LOC_STRINGS: "NO"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGN_ENTITLEMENTS: Config/iTimer-Full.entitlements
+        CODE_SIGN_ENTITLEMENTS: Config/iTimer.entitlements
   PacketTunnel:
     type: app-extension
     platform: iOS
@@ -81,19 +67,7 @@ targets:
         SKIP_INSTALL: "YES"
         CODE_SIGN_ENTITLEMENTS: Config/PacketTunnel.entitlements
 schemes:
-  iTimer-FreeSign:
-    build:
-      targets:
-        iTimer-FreeSign: all
-    run:
-      config: Debug
-    test:
-      config: Debug
-      targets: []
-    archive:
-      config: Release
-      customArchiveName: iTimer-FreeSign
-  iTimer-Full:
+  iTimer:
     build:
       targets:
         iTimer: all
@@ -105,4 +79,4 @@ schemes:
       targets: []
     archive:
       config: Release
-      customArchiveName: iTimer-Full
+      customArchiveName: iTimer

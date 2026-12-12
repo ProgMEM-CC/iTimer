@@ -5,13 +5,12 @@
 # file pins the team defaults so `sweetpad build` / `sweetpad run` need no
 # interactive questions. See `sweetpad help config` for all keys.
 #
-# Schemes: iTimer-FreeSign (app only, free-Apple-ID friendly) and
-# iTimer-Full (app + PacketTunnel network extension).
+# Scheme: iTimer (single merged build — app + PacketTunnel extension).
 
-scheme = "iTimer-FreeSign"
+scheme = "iTimer"
 configuration = "Release"
 # xcodebuild args passed through verbatim on every build. Code signing is
-# fully disabled: the IPAs are packaged unsigned by Scripts/build.sh.
+# fully disabled: the IPA is packaged unsigned by Scripts/build.sh.
 [xcodebuild]
 args = [
   "CODE_SIGN_IDENTITY=",

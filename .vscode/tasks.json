@@ -5,7 +5,7 @@
     {
       "label": "sweetpad: generate Xcode project (xcodegen)",
       "type": "shell",
-      "command": "xcodegen generate",
+      "command": "xcodegen",
       "args": ["--spec", "project.yml"],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -13,12 +13,12 @@
       "problemMatcher": []
     },
     {
-      "label": "sweetpad: build iTimer-FreeSign (Release, unsigned)",
+      "label": "sweetpad: build iTimer (Release, unsigned)",
       "type": "shell",
       "command": "sweetpad",
       "args": [
         "build",
-        "--scheme", "iTimer-FreeSign",
+        "--scheme", "iTimer",
         "--configuration", "Release",
         "--"
       ],
@@ -33,36 +33,20 @@
       "problemMatcher": []
     },
     {
-      "label": "sweetpad: build iTimer-Full (Release, unsigned)",
-      "type": "shell",
-      "command": "sweetpad",
-      "args": [
-        "build",
-        "--scheme", "iTimer-Full",
-        "--configuration", "Release",
-        "--"
-      ],
-      "options": {
-        "cwd": "${workspaceFolder}"
-      },
-      "dependsOn": ["sweetpad: generate Xcode project (xcodegen)"],
-      "problemMatcher": []
-    },
-    {
-      "label": "sweetpad: package unsigned IPAs + source zip",
+      "label": "sweetpad: package unsigned IPA + source zip",
       "type": "shell",
       "command": "bash",
       "args": ["Scripts/build.sh", "all"],
       "options": {
         "cwd": "${workspaceFolder}"
       },
-      "dependsOn": ["sweetpad: build iTimer-FreeSign (Release, unsigned)"],
+      "dependsOn": ["sweetpad: build iTimer (Release, unsigned)"],
       "problemMatcher": []
     },
     {
-      "label": "sweetpad: run on simulator (iTimer-FreeSign)",
+      "label": "sweetpad: run on simulator (iTimer)",
       "type": "shell",
-      "command": "sweetpad run --scheme iTimer-FreeSign --on booted",
+      "command": "sweetpad run --scheme iTimer --on booted",
       "options": {
         "cwd": "${workspaceFolder}"
       },

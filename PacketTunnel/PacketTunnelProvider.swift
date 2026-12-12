@@ -2,7 +2,8 @@ import Foundation
 import NetworkExtension
 import OSLog
 
-/// PacketTunnel network extension (iTimer-Full build only).
+/// PacketTunnel network extension (embedded in the merged iTimer build;
+/// runs when the signing grants the network-extension entitlement).
 ///
 /// Design: the tunnel claims ONLY the synthetic 198.18.0.0/24 benchmark range
 /// (`includeAllNetworks` was dropped from recent SDKs — and it would have cut

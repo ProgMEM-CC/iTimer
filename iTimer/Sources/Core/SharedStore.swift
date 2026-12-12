@@ -3,10 +3,11 @@ import Foundation
 /// Single source of truth for cross-process persistence.
 ///
 /// The main app and the PacketTunnel extension both read/write through this
-/// type. When the `group.com.itimer.shared` App Group is available (iTimer-Full
-/// build, TrollStore / paid / enterprise signing) the shared `UserDefaults`
-/// suite is used; otherwise it falls back to `UserDefaults.standard` so the
-/// iTimer-FreeSign build works on any free Apple ID with no entitlements.
+/// type. When the `group.com.itimer.shared` App Group is available (signing
+/// that grants the entitlement — TrollStore / paid / enterprise) the shared
+/// `UserDefaults` suite is used; otherwise it falls back to
+/// `UserDefaults.standard` so the app keeps working under free-Apple-ID
+/// sideloading, where the extension is stripped and no group is provisioned.
 enum SharedStore {
     static let appGroupID = "group.com.itimer.shared"
 

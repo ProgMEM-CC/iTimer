@@ -72,14 +72,27 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// Root: Home + Settings in a navigation stack, Clock-orange accent.
+/// Root: Clock and Settings tabs, Clock-orange accent — the same two-tab
+/// structure as Apple's Clock app, so Settings is always one tap away
+/// without a stacked navigation state.
 struct ContentView: View {
     @EnvironmentObject private var settings: SettingsStore
     @EnvironmentObject private var time: TimeManager
 
     var body: some View {
-        NavigationStack {
-            HomeView()
+        TabView {
+            NavigationStack {
+                HomeView()
+            }
+            .tabItem {
+                Label("Clock", systemImage: "clock")
+            }
+            NavigationStack {
+                SettingsView()
+            }
+            .tabItem {
+                Label("Settings", systemImage: "gearshape")
+            }
         }
         .tint(DesignSystem.accent)
         .onAppear {

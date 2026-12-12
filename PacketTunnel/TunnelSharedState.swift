@@ -4,10 +4,9 @@ import Foundation
 ///
 /// Mirrors the key layout of `SharedStore` in the app target but has zero
 /// dependencies on UIKit-linked sources, so the extension target stays small.
-/// When the `group.com.itimer.shared` App Group is unavailable (FreeSign
-/// build without the extension) this falls back to `UserDefaults.standard` —
-/// in practice the extension only ships in iTimer-Full, where the App Group
-/// is provisioned.
+/// When the `group.com.itimer.shared` App Group is unavailable this falls
+/// back to `UserDefaults.standard` — in practice the extension only runs
+/// when the signing granted the App Group entitlement.
 enum TunnelSharedState {
     static let appGroupID = "group.com.itimer.shared"
 
