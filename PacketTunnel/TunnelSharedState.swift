@@ -36,6 +36,13 @@ enum TunnelSharedState {
         ]
     }
 
+    /// TUN link MTU (Settings ▸ VPN Interceptor). Default 1400; 1280 is the
+    /// IPv6 minimum, sing-box/Clash presets typically sit between the two.
+    static func loadMTU() -> Int {
+        let stored = defaults.integer(forKey: "itimer.tunnelMTU")
+        return (900...9000).contains(stored) ? stored : 1400
+    }
+
     /// Synthetic IPv4 range used to capture NTP traffic inside the tunnel.
     /// 198.18.0.0/15 is the RFC 2544 benchmark range — never routable on the
     /// real internet, so hijacked answers cannot leak traffic anywhere.

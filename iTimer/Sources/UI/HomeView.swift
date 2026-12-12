@@ -19,18 +19,72 @@ struct HomeView: View {
     @State private var showDatePicker = false
     @State private var showTimePicker = false
     @State private var pickedDate: Date = Date()
+    @State private var showingJumpMenu = false
 
     var body: some View {
         Form {
             masterToggleSection
             clockReadoutSection
             setDateTimeSection
+            funSection
             quickShiftSection
             statusFooterSection
         }
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Clock & Time")
+        .confirmationDialog("Jump To", isPresented: $showingJumpMenu, titleVisibility: .visible) {
+            ForEach(Self.jumpTargets) { target in
+                Button(target.title) {
+                    jumpTo(target)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Land the clock on a moment in history — or a dice roll from now.")
+        }
+    }
+
+    /// Jump targets: famous moments + the dice. Epochs verified constants.
+    private static let jumpTargets: [JumpTarget] = [
+        JumpTarget(title: "Moon Landing — Jul 20, 1969", epoch: -14_181_000),      // 20 Jul 1969 20:17 UTC
+        JumpTarget(title: "Y2K — Jan 1, 2000", epoch: 946_684_800),                 // 01 Jan 2000 00:00 UTC
+        JumpTarget(title: "iPhone Reveal — Jan 9, 2007", epoch: 1_168_556_400),    // 09 Jan 2007 17:00 UTC (approx.)
+        JumpTarget(title: "Unix Epoch — Jan 1, 1970", epoch: 0),
+        JumpTarget(title: "Back to the Future Day — Oct 21, 2015", epoch: 1_445_408_000), // 21 Oct 2015 07:00 UTC (approx.)
+        JumpTarget(title: "Next New Year — Jan 1, 2027", epoch: 1_800_028_800),
+    ]
+
+    private struct JumpTarget: Identifiable {
+        let title: String
+        let epoch: Double
+        var id: String { title }
+    }
+
+    private func jumpTo(_ target: JumpTarget) {
+        time.setOverrideEnabled(true)
+        time.setCustomTime(Date(timeIntervalSince1970: target.epoch))
+        pushIfLockdown(reason: "jump")
+        haptic(.medium)
+    }
+
+    /// The dice: one random jump within ±magnitude from real time.
+    private func rollDice() {
+        let max = TimeInterval(settings.deepMagnitude.rawValue)
+        time.setOverrideEnabled(true)
+        time.shiftVirtualTime(by: Double.random(in: -max...max))
+        pushIfLockdown(reason: "dice roll")
+        haptic(.rigid)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+
+    /// In Lockdown mode, push the current virtual clock to the device.
+    private func pushIfLockdown(reason: String) {
+        guard settings.engineMode == .lockdownPairing else { return }
+        Task {
+            await syncEngine.push(epoch: time.currentVirtualNow.timeIntervalSince1970,
+                                  reason: reason)
+        }
     }
 
     // MARK: Master toggle
@@ -42,9 +96,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Enable Custom Time")
                             .font(.headline)
-                        Text(overrideEnabled
-                             ? (time.freezeEnabled ? "Time Override Active · Frozen" : "Time Override Active")
-                             : "Device clock unchanged")
+                        Text(overrideStatusText)
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -59,15 +111,31 @@ struct HomeView: View {
                     // Live offset summary, ticking with the virtual clock.
                     TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                         let offset = time.currentOffsetFromReal
-                        Text("Active offset: \(offsetString(offset))")
-                            .font(DesignSystem.subReadout)
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: DesignSystem.grid8) {
+                            Text("Active offset: \(offsetString(offset))")
+                            Spacer()
+                            if time.deepModeEnabled {
+                                StatusBadge(text: "Deep Mode", kind: .warning)
+                            }
+                        }
+                        .font(DesignSystem.subReadout)
+                        .foregroundColor(.secondary)
                     }
                 }
             }
             .padding(.vertical, 4)
         }
+    }
+
+    private var overrideStatusText: String {
+        if time.deepModeEnabled {
+            return time.freezeEnabled
+                ? "Time Override Active · Frozen · Deep queued"
+                : "Time Override Active · Deep Mode chaos running"
+        }
+        return time.freezeEnabled
+            ? "Time Override Active · Frozen"
+            : (overrideEnabled ? "Time Override Active" : "Device clock unchanged")
     }
 
     private var overrideEnabled: Bool { time.overrideEnabled }
@@ -92,7 +160,7 @@ struct HomeView: View {
                                 StatusBadge(text: "Frozen", kind: .warning)
                             }
                         }
-                        Text(Self.readoutFormatter.string(from: v))
+                        Text(Self.readoutFormatter().string(from: v))
                             .font(DesignSystem.clockReadout)
                             .foregroundColor(overrideEnabled ? DesignSystem.accent : .secondary)
                     }
@@ -105,7 +173,7 @@ struct HomeView: View {
                     let real = Date()
                     VStack(alignment: .leading, spacing: DesignSystem.grid4) {
                         MicroLabel(text: "ACTUAL REFERENCE TIME")
-                        Text(Self.readoutFormatter.string(from: real))
+                        Text(Self.readoutFormatter().string(from: real))
                             .font(DesignSystem.subReadout)
                     }
                 }
@@ -278,6 +346,70 @@ struct HomeView: View {
                 })
     }
 
+    // MARK: Fun & games
+
+    private var funSection: some View {
+        Section {
+            HStack(spacing: DesignSystem.grid8) {
+                Button {
+                    showingJumpMenu = true
+                } label: {
+                    Label("Jump To…", systemImage: "film")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .tint(DesignSystem.accent)
+                .disabled(!overrideEnabled)
+
+                Button {
+                    rollDice()
+                } label: {
+                    Label("Dice Roll", systemImage: "dice")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .tint(Color.purple)
+                .disabled(!overrideEnabled)
+            }
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+
+            Toggle(isOn: deepBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Deep Mode")
+                        .font(.body)
+                    Text(time.deepModeEnabled
+                         ? "Chaos active · \(settings.deepPattern.title) · every \(deepIntervalShort)"
+                         : "Keep re-rolling the clock to random values")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .tint(Color.purple)
+            .disabled(!overrideEnabled)
+            .opacity(!overrideEnabled ? 0.55 : 1)
+        } header: {
+            SectionHeader(title: "Fun & Games")
+        } footer: {
+            SectionFooter(text: time.deepModeEnabled
+                ? "Deep Mode is on — the clock re-rolls every \(deepIntervalShort) and every engine follows it. Configure patterns, magnitude and interval in Settings."
+                : "Jump To lands the clock on famous moments; Dice Roll jumps a random ±\(settings.deepMagnitude.title) from now. Deep Mode keeps re-rolling the clock automatically — patterns and interval live in Settings.")
+        }
+    }
+
+    private var deepBinding: Binding<Bool> {
+        Binding(get: { time.deepModeEnabled },
+                set: { time.setDeepModeEnabled($0) })
+    }
+
+    private var deepIntervalShort: String {
+        let s = settings.deepInterval
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) min" }
+        return String(format: "%.1f h", Double(s) / 3600)
+    }
+
     // MARK: Quick-shift controls
 
     private var quickShiftSection: some View {
@@ -344,8 +476,21 @@ struct HomeView: View {
                 Spacer()
                 if tunnel.tunnelActive {
                     StatusBadge(text: tunnelName, kind: .positive)
+                } else if tunnel.anyTunnelActive {
+                    StatusBadge(text: "Tunnel (\(tunnel.tunnelDetails.first?.address ?? "utun"))", kind: .neutral)
                 } else {
                     StatusBadge(text: "Not Detected", kind: .neutral)
+                }
+            }
+
+            // Deep Mode status
+            HStack {
+                Text("Deep Mode")
+                Spacer()
+                if time.deepModeEnabled {
+                    StatusBadge(text: settings.deepPattern.title, kind: .warning)
+                } else {
+                    StatusBadge(text: "Off", kind: .neutral)
                 }
             }
 
@@ -411,11 +556,12 @@ struct HomeView: View {
 
     // MARK: Helpers
 
-    private static let readoutFormatter: DateFormatter = {
+    /// Formatter rebuilt on access so the 24-hour preference applies live.
+    private static func readoutFormatter() -> DateFormatter {
         let f = DateFormatter()
-        f.dateFormat = "MMM d, yyyy  HH:mm:ss"
+        f.dateFormat = SettingsStore.shared.use24Hour ? "MMM d, yyyy  HH:mm:ss" : "MMM d, yyyy  h:mm:ss a"
         return f
-    }()
+    }
 
     private func offsetString(_ offset: TimeInterval) -> String {
         let sign = offset >= 0 ? "+" : "−"
@@ -434,7 +580,13 @@ struct HomeView: View {
     }
 
     private func applyHaptic() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        haptic(.light)
+    }
+
+    /// All haptics route through here so the Settings preference is honored.
+    private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+        guard settings.hapticsEnabled else { return }
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 }
 

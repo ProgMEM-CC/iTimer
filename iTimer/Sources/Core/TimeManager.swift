@@ -24,6 +24,15 @@ import UIKit
 /// packet-tunnel answers) reports the set date/time exactly, unchanged, for
 /// all three engine modes. Turning freeze OFF re-anchors the clock at the
 /// frozen instant so it resumes advancing from there.
+///
+/// Deep Mode: an optional chaos engine that keeps re-anchoring the clock to
+/// changing random values while enabled. Each tick of the deep timer applies
+/// the configured pattern (shuffle / jitter / rewind / groundhog / timewarp /
+/// pendulum); because every engine mode simply reads `currentVirtualNow`,
+/// the chaos propagates to lockdownd pushes, NTP replies and VPN
+/// interception with no further wiring. The deep timer pauses while freeze
+/// is on (freeze wins — the pinned instant is the point) and restores
+/// afterwards.
 @MainActor
 final class TimeManager: ObservableObject {
     static let shared = TimeManager()
@@ -37,6 +46,9 @@ final class TimeManager: ObservableObject {
     /// Freeze mode: when ON the spoofed clock does not advance from the set
     /// date — it stays pinned there in every engine mode until unfrozen.
     @Published private(set) var freezeEnabled: Bool
+
+    /// Deep Mode: when ON the chaos engine keeps changing the virtual clock.
+    @Published private(set) var deepModeEnabled: Bool
 
     /// The custom time, live-advancing. Drives the Home readout.
     @Published private(set) var virtualNow: Date
@@ -64,6 +76,15 @@ final class TimeManager: ObservableObject {
     /// Observation of the real wall clock (for drift math only).
     private var wallTimer: DispatchSourceTimer?
 
+    // MARK: Deep Mode state
+
+    /// The chaos-engine timer; nil while Deep Mode is off.
+    private var deepTimer: DispatchSourceTimer?
+    /// Anchor of the pendulum swing (real time when Deep Mode started).
+    private var pendulumStart: Date?
+    /// The minute that Groundhog mode currently loops.
+    private var groundhogMinuteStart: Date?
+
     // MARK: Init
 
     private init() {
@@ -79,12 +100,18 @@ final class TimeManager: ObservableObject {
         }
         virtualNow = Self.computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime,
                                             frozen: frozen)
+        let settings = SettingsStore.shared
+        deepModeEnabled = settings.deepModeEnabled
+        if deepModeEnabled, overrideEnabled, !frozen {
+            startDeepTimer()
+        }
         startTimers()
     }
 
     deinit {
         timer?.cancel()
         wallTimer?.cancel()
+        deepTimer?.cancel()
     }
 
     // MARK: Virtual clock math
@@ -280,6 +307,147 @@ final class TimeManager: ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d, yyyy HH:mm:ss"
         return formatter.string(from: date)
+    }
+
+    // MARK: Deep Mode (chaos engine)
+
+    /// Turns Deep Mode on/off. When turning on, the master override is forced
+    /// on (chaos needs the spoofed clock to matter) and the timer starts
+    /// unless freeze holds the clock. When turning off, the clock keeps its
+    /// current reading and simply stops being re-rolled.
+    func setDeepModeEnabled(_ on: Bool) {
+        guard deepModeEnabled != on else { return }
+        deepModeEnabled = on
+        SettingsStore.shared.deepModeEnabled = on
+        if on {
+            if !overrideEnabled {
+                setOverrideEnabled(true)
+            }
+            SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                                   message: "Deep Mode enabled — pattern: \(SettingsStore.shared.deepPattern.title)"))
+            if !freezeEnabled {
+                startDeepTimer()
+            }
+        } else {
+            stopDeepTimer()
+            SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                                   message: "Deep Mode disabled — clock keeps its current reading"))
+        }
+    }
+
+    /// One chaos step, exposed so the URL scheme and the "roll now" button can
+    /// trigger it on demand.
+    func deepStepNow() {
+        guard deepModeEnabled else { return }
+        applyDeepPattern(SettingsStore.shared.deepPattern,
+                         magnitude: SettingsStore.shared.deepMagnitude)
+    }
+
+    /// Settings ▸ Deep Mode: pattern / interval changed while running —
+    /// restart the timer with the new schedule without rolling the clock.
+    func noteDeepSettingsChanged() {
+        guard deepModeEnabled, !freezeEnabled else { return }
+        startDeepTimer()
+    }
+
+    private func startDeepTimer() {
+        stopDeepTimer()
+        let interval = max(1, SettingsStore.shared.deepInterval)
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.itimer.deep"))
+        t.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                self.applyDeepPattern(SettingsStore.shared.deepPattern,
+                                      magnitude: SettingsStore.shared.deepMagnitude)
+            }
+        }
+        t.resume()
+        deepTimer = t
+    }
+
+    private func stopDeepTimer() {
+        deepTimer?.cancel()
+        deepTimer = nil
+        pendulumStart = nil
+        groundhogMinuteStart = nil
+    }
+
+    /// Applies one step of the given pattern. Every branch re-anchors through
+    /// `setCustomTime`, which is exactly what the pickers do — so all engines
+    /// follow automatically.
+    private func applyDeepPattern(_ pattern: DeepModePattern, magnitude: DeepMagnitude) {
+        let mag = TimeInterval(magnitude.rawValue)
+        let real = Date()
+        let current = currentVirtualNow
+
+        switch pattern {
+        case .shuffle:
+            // Fresh random offset from REAL time, uniformly in ±mag.
+            let offset = mag * Double.random(in: -1...1)
+            setCustomTime(real.addingTimeInterval(offset))
+            logDeep("shuffled to \(offsetStringForLog(offset)) from real time")
+
+        case .jitter:
+            // Small random wobble around the CURRENT reading (±5% of mag).
+            let wobble = max(1.0, mag * 0.05) * Double.random(in: -1...1)
+            setCustomTime(current.addingTimeInterval(wobble))
+            logDeep("jittered \(String(format: "%+.1f", wobble)) s")
+
+        case .rewind:
+            // Move backwards by mag each tick.
+            setCustomTime(current.addingTimeInterval(-mag))
+            logDeep("rewound \(magnitude.title)")
+
+        case .groundhog:
+            // The clock advances on its own inside its minute; the deep timer
+            // only snaps it back at the boundary, so the same 60 seconds
+            // repeat forever.
+            if groundhogMinuteStart == nil {
+                groundhogMinuteStart = current
+            }
+            guard let minuteStart = groundhogMinuteStart else { return }
+            if current.timeIntervalSince(minuteStart) >= 60 {
+                setCustomTime(minuteStart)
+                logDeep("groundhog snapped the minute back")
+            }
+
+        case .timewarp:
+            // Random era between 1970-01-01 and 2040-01-01.
+            let lo = 0.0
+            let hi = 2_208_945_600.0   // 2040-01-01
+            let era = lo + Double.random(in: 0...(hi - lo))
+            setCustomTime(Date(timeIntervalSince1970: era))
+            let f = DateFormatter()
+            f.dateFormat = "MMM d, yyyy"
+            logDeep("warped to \(f.string(from: Date(timeIntervalSince1970: era)))")
+
+        case .pendulum:
+            // Sinusoidal swing of ±mag around real time; the period is
+            // 4 × tick interval (full swing there and back).
+            if pendulumStart == nil { pendulumStart = real }
+            guard let start = pendulumStart else { return }
+            let interval = max(1, SettingsStore.shared.deepInterval)
+            let elapsed = start.timeIntervalSince(real)
+            let phase = elapsed / TimeInterval(4 * interval)
+            let offset = mag * sin(2.0 * Double.pi * phase)
+            setCustomTime(real.addingTimeInterval(offset))
+            logDeep("pendulum at \(String(format: "%+.0f", offset)) s")
+        }
+    }
+
+    private func logDeep(_ detail: String) {
+        SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                                message: "Deep · \(detail)"))
+    }
+
+    private func offsetStringForLog(_ offset: TimeInterval) -> String {
+        let sign = offset >= 0 ? "+" : "−"
+        let absOffset = abs(offset)
+        let days = Int(absOffset) / 86_400
+        let hours = (Int(absOffset) % 86_400) / 3_600
+        if days > 0 { return "\(sign)\(days)d \(hours)h" }
+        return "\(sign)\(hours)h \(Int(absOffset) % 3_600 / 60)m"
     }
 
     // MARK: Drift detection

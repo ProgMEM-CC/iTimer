@@ -38,14 +38,18 @@ Engine capabilities by signing channel:
 
 | Area | What it does |
 | --- | --- |
-| Clock tab | Master "Enable Custom Time" toggle, live second-by-second Spoofed / Actual / Offset readouts, iOS-Settings-style Date & Time section (graphical calendar + native wheel time picker, both applying live like iOS Settings), Freeze Time switch, quick-shift buttons (−1 Day / −1 Hour / +1 Hour / +1 Day / Reset), status footer with engine mode, tunnel badge, keep-alive status and the recent NTP/lockdown sync log |
-| Engine 1 | Lockdown Pairing File Mode — pure Swift `lockdownd` client (QueryType → StartSession → TLS with imported HostCertificate/HostPrivateKey → SetValue `TimeIntervalSince1970` + optional `TimeZone` → StopSession) over StosVPN / LocalDevVPN; tunnel presets `10.7.0.1:62078`, `10.7.0.2:62078`, `127.0.0.1:62078`, custom; utun/10.7.0.x detection via `getifaddrs`; auto re-sync on drift > configurable threshold (default 1.5 s); quick-launch `localdevvpn://` / `stosvpn://`; standard + RemoteXPC/CoreDevice port modes |
-| Engine 2 | Port 12300 standalone RFC 5905 NTPv4 server (`NWListener` UDP, LI=0 VN=4 Mode=4 Stratum configurable, 64-bit NTP timestamps from the virtual clock) with Shadowrocket / Surge / Stash / dnsmasq routing snippets; port & bind changes apply live |
-| Engine 3 | `NEPacketTunnelProvider` interceptor that resolves the imported NTP domain list to a synthetic capture range and answers UDP/123 with the virtual clock (requires the embedded extension — see the signing table) |
+| Clock tab | Master "Enable Custom Time" toggle, live second-by-second Spoofed / Actual / Offset readouts, iOS-Settings-style Date & Time section (graphical calendar + native wheel time picker, both applying live like iOS Settings), Freeze Time switch, Jump To famous-moments menu, Dice Roll random jump, Deep Mode switch, quick-shift buttons (−1 Day / −1 Hour / +1 Hour / +1 Day / Reset), status footer with engine mode, tunnel badge, Deep Mode badge, keep-alive status and the recent NTP/lockdown sync log |
+| Deep Mode | The chaos engine: six patterns — Shuffle (random offsets from real time), Jitter (constant small wobble), Rewind (time runs backwards), Groundhog (the same minute repeats), Time Warp (random eras 1970–2040) and Pendulum (sinusoidal swing around real time) — with configurable tick interval (1 s – 5 min) and magnitude (±5 min to ±1 year). Every engine mode serves the chaos: lockdownd pushes, NTP replies and VPN interception all follow the re-rolling clock. Turn on manually, per-step with "Roll Once Now", or from Shortcuts via `itimer://deep` |
+| Fun & games | Jump To lands the clock on famous moments (Moon Landing, Y2K, the iPhone reveal, the Unix epoch, Back to the Future Day, Next New Year); Dice Roll jumps a random ±magnitude from now with a warning haptic |
+| Engine 1 | Lockdown Pairing File Mode — pure Swift `lockdownd` client (QueryType → StartSession → TLS with imported HostCertificate/HostPrivateKey → SetValue `TimeIntervalSince1970` + optional `TimeZone` → StopSession) over StosVPN / LocalDevVPN; tunnel presets `10.7.0.1:62078`, `10.7.0.2:62078`, `127.0.0.1:62078`, custom; utun detection via `getifaddrs` with per-interface address + link MTU (sing-box / Clash TUN devices appear here); auto re-sync on drift > configurable threshold (default 1.5 s); quick-launch `localdevvpn://` / `stosvpn://`; standard + RemoteXPC/CoreDevice port modes |
+| Engine 2 | Port 12300 standalone RFC 5905 NTPv4 server (`NWListener` UDP, LI=0 VN=4 Mode=4 Stratum configurable, 64-bit NTP timestamps from the virtual clock) with routing snippets for **sing-box and sing-box MT (JSON)**, **Clash / mihomo (YAML hosts + fake-ip-filter)**, Shadowrocket, Surge, Stash and dnsmasq; port & bind changes apply live |
+| Engine 3 | `NEPacketTunnelProvider` interceptor that resolves the imported NTP domain list to a synthetic capture range and answers UDP/123 with the virtual clock (requires the embedded extension — see the signing table); user-configurable TUN MTU (1280–9000, default 1400) mirroring the sing-box/Clash MT presets |
+| Automation | `itimer://` URL scheme for Shortcuts, scripts and other apps: `set` (epoch or ISO-8601 date), `offset?seconds=`, `random?max=`, `deep` (on / off / step), `freeze` (on / off), `sync`, `reset` — every action logs to the sync log; copyable cheatsheet in Settings ▸ Automation |
 | Keep-alive | Optional background execution (OFF by default): Silent Audio (zero-amplitude loop, `.mixWithOthers`), Location Services (3 km accuracy, no auto-pause), or Hybrid |
 | Freeze time | Optional "Freeze Time" switch: the spoofed clock stays pinned exactly at the set date and does not advance — honored by **all three engine modes** (lockdownd freeze-hold pushes, constant NTP timestamps, constant packet-tunnel answers) |
-| Pairing import | `.mobiledevicepairing`, `.plist` (XML/binary), `.xml` and JSON exports from `idevice_pair`, `idevicepair` and `pymobiledevice3`; keys are stored in the iOS Keychain, never in plain defaults; unrecognized private-key encodings import with a visible warning instead of being silently rejected |
+| Pairing import | `.mobiledevicepairing`, `.plist` (XML/binary), `.xml` and JSON exports from `idevice_pair`, `idevicepair` and `pymobiledevice3` — via the file picker **or by pasting the raw text**; keys are stored in the iOS Keychain, never in plain defaults; unrecognized private-key encodings import with a visible warning instead of being silently rejected |
 | Time core | Virtual clock anchored to `ProcessInfo.systemUptime`, persisted across launches, high-precision `DispatchSourceTimer` + `TimelineView` ticking, drift detection against the device's real clock |
+| Settings | Deep Mode configuration, imports (file + paste), engine routing, per-mode sections (tunnel presets & status with MTU, drift auto-sync, NTP server, proxy snippets, VPN interceptor + MTU), background keep-alive, display & feel (24-hour clock, haptics), automation cheatsheet, danger zone (reset all settings, clear sync log), about |
 | CI | GitHub Actions (`.github/workflows/build-ipa.yml`, macOS runner): xcodegen → unsigned merged build → `iTimer-unsigned.ipa` and `iTimer-src.zip` uploaded as downloadable workflow artifacts |
 
 ## Requirements
@@ -109,6 +113,25 @@ prompts once), then run the task "sweetpad: build iTimer (Release,
 unsigned)" — or use the Sweetpad sidebar's ▶️ buttons; the `iTimer` scheme
 appears there automatically.
 
+## Automation: the `itimer://` URL scheme
+
+Drive every time action from the Shortcuts app, scripts or other apps:
+
+| URL | Action |
+| --- | --- |
+| `itimer://set?epoch=1767225600` | Anchor the clock at a Unix epoch |
+| `itimer://set?date=2026-12-25T10:00:00Z` | Anchor at an ISO-8601 date |
+| `itimer://offset?seconds=3600` | Shift by +3600 s (negatives work) |
+| `itimer://random?max=86400` | One random jump within ±86400 s |
+| `itimer://deep` / `itimer://deep?off=1` | Deep Mode on / off |
+| `itimer://deep?step=1` | Run one chaos roll immediately |
+| `itimer://freeze` / `itimer://freeze?off=1` | Freeze / unfreeze the clock |
+| `itimer://sync` | Trigger a lockdownd push now |
+| `itimer://reset` | Clock back to real time, everything off |
+
+Every action writes to the sync log, so Shortcuts runs are auditable on the
+Home tab. A copyable cheatsheet lives in Settings ▸ Automation & Shortcuts.
+
 ## Source layout
 
 ```
@@ -131,14 +154,15 @@ PacketTunnel/               PacketTunnelProvider, TunnelSharedState
 ## Design
 
 The interface follows the "unslop" design-craft rules (github.com/heydamir/
-unslop): one accent (Apple Clock orange), semantic system colors only,
-tabular numerals on every clock readout, the 4 pt spacing grid, native grouped
-`Form` sections modeled on Settings ▸ General ▸ Date & Time, no gradients, no
-glows, no card-in-card, no hype copy. The root is a two-tab layout (Clock /
-Settings) mirroring Apple's Clock app; the Date & Time pickers update the
-clock live while the wheel turns or the calendar is tapped, exactly like
-iOS Settings. The app icon is generated programmatically
-(`Scripts/generate_icon.py`, output committed as
+unslop): one accent (Apple Clock orange) plus a single deliberate exception —
+system purple marks the Deep Mode chaos controls so the fun features read as
+their own family — semantic system colors otherwise, tabular numerals on every
+clock readout, the 4 pt spacing grid, native grouped `Form` sections modeled on
+Settings ▸ General ▸ Date & Time, no gradients, no glows, no card-in-card, no
+hype copy. The root is a two-tab layout (Clock / Settings) mirroring Apple's
+Clock app; the Date & Time pickers update the clock live while the wheel turns
+or the calendar is tapped, exactly like iOS Settings. The app icon is
+generated programmatically (`Scripts/generate_icon.py`, output committed as
 `iTimer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png`).
 
 ## Signing the IPA
@@ -158,10 +182,18 @@ The IPA is intentionally unsigned. Sign it for your distribution channel:
 - The lockdownd client expects a tunnel that forwards TCP 62078 to the USB
   loopback of a paired device (StosVPN / LocalDevVPN provide this). The
   Loopback preset is for testing against a local mock lockdownd.
+- **sing-box / Clash / Surge users:** their TUN interface shows up in the
+  tunnel list with its address and MTU, but those apps do not forward TCP
+  62078 to the device's USB loopback — Lockdown Pairing mode still needs the
+  StosVPN / LocalDevVPN forwarder. For Engine 2 (NTP server) their snippet
+  format is one tap away in Settings ▸ External Proxy Routing.
 - **Freeze mode in Lockdown Pairing mode** works by pushing the same frozen
   epoch again whenever the device clock drifts past the threshold, so the
   device clock is held pinned at the set date; it needs an active tunnel and
   auto-sync enabled.
+- **Deep Mode + Lockdown + auto-sync** pushes the re-rolled clock on every
+  drift crossing — the sync engine coalesces in-flight pushes, but expect
+  steady lockdownd traffic while chaos runs over a live tunnel.
 - The merged build degrades gracefully when the extension is missing: with
   no App Group, all state falls back to `UserDefaults.standard`; the VPN
   Interceptor page shows "Extension unavailable".

@@ -74,7 +74,22 @@ final class PairingStore: ObservableObject {
         } catch {
             throw PairingImportError.unreadableFile
         }
+        return try importData(data)
+    }
 
+    /// Paste fallback: import from raw plist / JSON text (the same formats the
+    /// file picker accepts) for when the pairing file lives in a chat message,
+    /// a notes app or an SSH clipboard instead of a real file.
+    func importPasted(text: String) throws -> String {
+        guard let data = text.data(using: .utf8), !data.isEmpty else {
+            throw PairingImportError.unreadableFile
+        }
+        return try importData(data)
+    }
+
+    /// Shared validation + storage pipeline for both the file picker and the
+    /// paste path. See `importFile` for the design notes.
+    private func importData(_ data: Data) throws -> String {
         let decoded = try Self.decodePairingPlist(data: data)
         guard let hostID = decoded["HostID"] as? String, !hostID.isEmpty else {
             throw PairingImportError.missingField("HostID")

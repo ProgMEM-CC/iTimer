@@ -33,6 +33,85 @@ enum EngineMode: String, Codable, CaseIterable, Identifiable {
     var requiresFullBuild: Bool { self == .vpnInterceptor }
 }
 
+/// Deep Mode patterns — the chaos engine that keeps changing the time.
+///
+/// Every pattern rewrites the virtual clock on a timer; all three engine
+/// modes (lockdownd pushes, NTP replies, VPN interception) serve whatever
+/// the pattern produces, so the whole device follows the chaos.
+enum DeepModePattern: String, Codable, CaseIterable, Identifiable {
+    /// Teleports to a fresh random offset from real time every tick.
+    case shuffle
+    /// Small random wobble around the current virtual time.
+    case jitter
+    /// The clock runs backwards at the configured speed.
+    case rewind
+    /// The same minute repeats forever, Bill Murray style.
+    case groundhog
+    /// Teleports to a completely random era between 1970 and 2040.
+    case timewarp
+    /// Swings back and forth around real time like a pendulum.
+    case pendulum
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .shuffle:   return "Shuffle — random offsets"
+        case .jitter:    return "Jitter — constant wobble"
+        case .rewind:    return "Rewind — time runs backwards"
+        case .groundhog: return "Groundhog — the same minute repeats"
+        case .timewarp:  return "Time Warp — random eras"
+        case .pendulum: return "Pendulum — swings around real time"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .shuffle:
+            return "Every tick the clock jumps to a new random offset from real time, up to the magnitude."
+        case .jitter:
+            return "The clock wobbles by a small random amount around its current reading — never still, never far."
+        case .rewind:
+            return "The clock moves backwards by the magnitude on every tick, like a tape rewinding."
+        case .groundhog:
+            return "The clock advances inside one minute, then snaps back to its start — forever."
+        case .timewarp:
+            return "Every tick teleports to a random date between 1970 and 2040 — full chaos."
+        case .pendulum:
+            return "The offset swings sinusoidally between +magnitude and −magnitude around real time."
+        }
+    }
+
+    /// Whether the magnitude picker is meaningful for this pattern.
+    var usesMagnitude: Bool {
+        switch self {
+        case .shuffle, .jitter, .rewind, .pendulum: return true
+        case .groundhog, .timewarp:                  return false
+        }
+    }
+}
+
+/// Magnitude choices for Deep Mode, expressed in seconds.
+enum DeepMagnitude: Int, Codable, CaseIterable, Identifiable {
+    case fiveMinutes = 300
+    case oneHour     = 3_600
+    case oneDay      = 86_400
+    case oneWeek     = 604_800
+    case oneYear     = 31_557_600
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .fiveMinutes: return "±5 minutes"
+        case .oneHour:     return "±1 hour"
+        case .oneDay:      return "±1 day"
+        case .oneWeek:     return "±1 week"
+        case .oneYear:     return "±1 year"
+        }
+    }
+}
+
 /// Tunnel endpoint presets from Settings ▸ Lockdown Mode.
 enum TunnelPreset: String, Codable, CaseIterable, Identifiable {
     case stosDefault   = "stos"
@@ -111,16 +190,33 @@ enum KeepAliveMethod: String, Codable, CaseIterable, Identifiable {
 
 /// Which proxy app the routing snippet should be formatted for.
 enum ProxyApp: String, Codable, CaseIterable, Identifiable {
-    case shadowrocket, surge, stash, router
+    case singBox
+    case singBoxMT
+    case clash
+    case shadowrocket
+    case surge
+    case stash
+    case router
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .shadowrocket: return "Shadowrocket"
-        case .surge:        return "Surge"
-        case .stash:        return "Stash"
-        case .router:       return "LAN Router / dnsmasq"
+        case .singBox:       return "sing-box"
+        case .singBoxMT:     return "sing-box MT"
+        case .clash:         return "Clash / mihomo"
+        case .shadowrocket:  return "Shadowrocket"
+        case .surge:         return "Surge"
+        case .stash:         return "Stash"
+        case .router:        return "LAN Router / dnsmasq"
+        }
+    }
+
+    var formatHint: String {
+        switch self {
+        case .singBox, .singBoxMT: return "JSON"
+        case .clash:               return "YAML"
+        default:                   return "INI-style"
         }
     }
 }
@@ -164,6 +260,21 @@ final class SettingsStore: ObservableObject {
         didSet { persist(autoSyncOnDrift, "itimer.autoSyncOnDrift") }
     }
 
+    // MARK: Deep Mode
+
+    @Published var deepModeEnabled: Bool {
+        didSet { persist(deepModeEnabled, "itimer.deepModeEnabled") }
+    }
+    @Published var deepPattern: DeepModePattern {
+        didSet { persist(deepPattern.rawValue, "itimer.deepPattern") }
+    }
+    @Published var deepInterval: Int {
+        didSet { persist(deepInterval, "itimer.deepInterval") }
+    }
+    @Published var deepMagnitude: DeepMagnitude {
+        didSet { persist(deepMagnitude.rawValue, "itimer.deepMagnitude") }
+    }
+
     // MARK: Lockdown / tunnel
 
     @Published var tunnelPreset: TunnelPreset {
@@ -202,6 +313,12 @@ final class SettingsStore: ObservableObject {
     @Published var interceptorEnabled: Bool {
         didSet { persist(interceptorEnabled, "itimer.interceptorEnabled") }
     }
+    /// MTU for the PacketTunnel's synthetic interface. 1280 is the IPv6
+    /// minimum; larger values reduce per-packet overhead on the hijacked
+    /// NTP flows. sing-box-style TUN presets included.
+    @Published var tunnelMTU: Int {
+        didSet { persist(tunnelMTU, "itimer.tunnelMTU") }
+    }
 
     // MARK: Background keep-alive
 
@@ -210,6 +327,17 @@ final class SettingsStore: ObservableObject {
     }
     @Published var keepAliveMethod: KeepAliveMethod {
         didSet { persist(keepAliveMethod.rawValue, "itimer.keepAliveMethod") }
+    }
+
+    // MARK: Display & feel
+
+    /// 24-hour clock in the big readouts.
+    @Published var use24Hour: Bool {
+        didSet { persist(use24Hour, "itimer.use24Hour") }
+    }
+    /// Haptic feedback on time-changing actions.
+    @Published var hapticsEnabled: Bool {
+        didSet { persist(hapticsEnabled, "itimer.hapticsEnabled") }
     }
 
     // MARK: Domains
@@ -236,6 +364,10 @@ final class SettingsStore: ObservableObject {
         engineMode       = EngineMode(rawValue: d.string(forKey: "itimer.engineMode") ?? "") ?? .lockdownPairing
         driftThreshold   = d.object(forKey: "itimer.driftThreshold") as? Double ?? 1.5
         autoSyncOnDrift  = d.object(forKey: "itimer.autoSyncOnDrift") as? Bool ?? true
+        deepModeEnabled  = d.bool(forKey: "itimer.deepModeEnabled")    // OFF by default
+        deepPattern      = DeepModePattern(rawValue: d.string(forKey: "itimer.deepPattern") ?? "") ?? .shuffle
+        deepInterval     = d.object(forKey: "itimer.deepInterval") as? Int ?? 10
+        deepMagnitude    = DeepMagnitude(rawValue: d.integer(forKey: "itimer.deepMagnitude")) ?? .oneHour
         tunnelPreset     = TunnelPreset(rawValue: d.string(forKey: "itimer.tunnelPreset") ?? "") ?? .stosDefault
         customHost       = d.string(forKey: "itimer.customHost") ?? ""
         customPort       = d.string(forKey: "itimer.customPort") ?? "62078"
@@ -246,8 +378,11 @@ final class SettingsStore: ObservableObject {
         ntpBind          = NTPBindAddress(rawValue: d.string(forKey: "itimer.ntpBind") ?? "") ?? .loopback
         ntpStratum       = UInt8(clamping: d.object(forKey: "itimer.ntpStratum") as? Int ?? 1)
         interceptorEnabled = d.bool(forKey: "itimer.interceptorEnabled")
+        tunnelMTU        = d.object(forKey: "itimer.tunnelMTU") as? Int ?? 1400
         backgroundRunEnabled = d.bool(forKey: "itimer.backgroundRunEnabled") // OFF by default
         keepAliveMethod = KeepAliveMethod(rawValue: d.string(forKey: "itimer.keepAliveMethod") ?? "") ?? .silentAudio
+        use24Hour       = (d.object(forKey: "itimer.use24Hour") as? Bool) ?? true
+        hapticsEnabled  = (d.object(forKey: "itimer.hapticsEnabled") as? Bool) ?? true
         if let raw = d.stringArray(forKey: "itimer.ntpDomains"), !raw.isEmpty {
             ntpDomains = raw
         } else {
@@ -284,6 +419,39 @@ final class SettingsStore: ObservableObject {
 
     func restoreDefaultDomains() {
         ntpDomains = Self.defaultDomains
+    }
+
+    // MARK: Danger zone
+
+    /// Resets every setting to its default. Keeps the imported pairing file
+    /// (Keychain) and the virtual clock anchor; the caller decides whether to
+    /// also stop engines.
+    func resetAllSettings() {
+        engineMode = .lockdownPairing
+        driftThreshold = 1.5
+        autoSyncOnDrift = true
+        deepModeEnabled = false
+        deepPattern = .shuffle
+        deepInterval = 10
+        deepMagnitude = .oneHour
+        tunnelPreset = .stosDefault
+        customHost = ""
+        customPort = "62078"
+        lockdownPortMode = .standard
+        pushTimeZone = true
+        timeZoneID = TimeZone.current.identifier
+        ntpPort = 12300
+        ntpBind = .loopback
+        ntpStratum = 1
+        interceptorEnabled = false
+        tunnelMTU = 1400
+        backgroundRunEnabled = false
+        keepAliveMethod = .silentAudio
+        use24Hour = true
+        hapticsEnabled = true
+        ntpDomains = Self.defaultDomains
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .info,
+                                        message: "All settings reset to defaults"))
     }
 }
 

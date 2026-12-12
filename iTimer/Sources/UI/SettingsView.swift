@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-/// Settings ▸ Imports, Routing & Engine Settings.
+/// Settings ▸ Imports, Deep Mode, Routing & Engine Settings.
 ///
 /// UI note: there is exactly ONE `.fileImporter` on this view, driven by
 /// `importKind`. Attaching two `.fileImporter` modifiers to the same view
@@ -29,20 +29,28 @@ struct SettingsView: View {
     @State private var importMessage: String?
     @State private var showingDomainEditor = false
     @State private var showingDeletePairingConfirm = false
-    @State private var snippetProxy: ProxyApp = .shadowrocket
+    @State private var showingPastePairing = false
+    @State private var showingResetAllConfirm = false
+    @State private var snippetProxy: ProxyApp = .singBox
 
     var body: some View {
         Form {
+            deepModeSection
             importSection
             engineSection
             modeSpecificSections
             backgroundSection
+            displaySection
+            automationSection
+            dangerZoneSection
             aboutSection
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: settings.ntpPort) { _ in restartNTPIfNeeded() }
         .onChange(of: settings.ntpBind) { _ in restartNTPIfNeeded() }
+        .onChange(of: settings.deepPattern) { _ in reconfigureDeepTimer() }
+        .onChange(of: settings.deepInterval) { _ in reconfigureDeepTimer() }
         // The ONE file importer for both import buttons (see class comment).
         .fileImporter(isPresented: $showingImporter,
                       allowedContentTypes: activeImportTypes,
@@ -57,6 +65,17 @@ struct SettingsView: View {
         } message: {
             Text("The stored host certificate, private key and device record will be removed from the Keychain.")
         }
+        .alert("Reset All Settings", isPresented: $showingResetAllConfirm) {
+            Button("Reset", role: .destructive) {
+                TimeManager.shared.setDeepModeEnabled(false)
+                settings.resetAllSettings()
+                NTPServerEngine.shared.stop()
+                InterceptorManager.shared.update(state: false)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every setting returns to its default; engines stop. The imported pairing file and the current virtual time are kept.")
+        }
         .alert("Import", isPresented: Binding(
             get: { importMessage != nil },
             set: { if !$0 { importMessage = nil } })) {
@@ -68,7 +87,93 @@ struct SettingsView: View {
             DomainEditorSheet()
                 .environmentObject(settings)
         }
+        .sheet(isPresented: $showingPastePairing) {
+            PastePairingSheet { message in
+                importMessage = message
+            }
+            .environmentObject(pairing)
+        }
     }
+
+    // MARK: Deep Mode
+
+    private var deepModeSection: some View {
+        Section {
+            Toggle(isOn: deepModeBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Deep Mode")
+                        .font(.headline)
+                    Text(time.deepModeEnabled
+                         ? "Chaos engine running — \(settings.deepPattern.title)"
+                         : "Keep changing the time to random values")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.large)
+            .tint(Color.purple)
+            .disabled(!time.overrideEnabled)
+            .opacity(time.overrideEnabled ? 1 : 0.55)
+
+            if time.deepModeEnabled {
+                Picker("Pattern", selection: $settings.deepPattern) {
+                    ForEach(DeepModePattern.allCases) { p in
+                        Text(p.title).tag(p)
+                    }
+                }
+                .tint(Color.purple)
+                if settings.deepPattern.usesMagnitude {
+                    Picker("Magnitude", selection: $settings.deepMagnitude) {
+                        ForEach(DeepMagnitude.allCases) { m in
+                            Text(m.title).tag(m)
+                        }
+                    }
+                    .tint(Color.purple)
+                }
+                Stepper(value: $settings.deepInterval, in: 1...300) {
+                    HStack {
+                        Text("Every")
+                        Spacer()
+                        Text(deepIntervalText)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                Button {
+                    time.deepStepNow()
+                } label: {
+                    Label("Roll Once Now", systemImage: "dice")
+                }
+                .disabled(!time.deepModeEnabled)
+            }
+        } header: {
+            SectionHeader(title: "Deep Mode")
+        } footer: {
+            SectionFooter(text: settings.deepPattern.detail
+                          + " While enabled, the clock keeps re-rolling on every tick — and every engine mode (lockdownd pushes, NTP replies, VPN interception) serves the chaos. Needs the master override on.")
+        }
+    }
+
+    private var deepModeBinding: Binding<Bool> {
+        Binding(get: { time.deepModeEnabled },
+                set: { time.setDeepModeEnabled($0) })
+    }
+
+    /// Pattern / interval changes restart the chaos timer live (without
+    /// rolling the clock an extra time).
+    private func reconfigureDeepTimer() {
+        time.noteDeepSettingsChanged()
+    }
+
+    private var deepIntervalText: String {
+        let s = settings.deepInterval
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) min" }
+        return String(format: "%.1f h", Double(s) / 3600)
+    }
+
+    private var time: TimeManager { TimeManager.shared }
 
     // MARK: Engine mode
 
@@ -163,6 +268,12 @@ struct SettingsView: View {
                 Label("Import Pairing File", systemImage: "square.and.arrow.down")
                     .foregroundColor(.primary)
             }
+            Button {
+                showingPastePairing = true
+            } label: {
+                Label("Paste Pairing Text", systemImage: "doc.on.clipboard")
+                    .foregroundColor(.primary)
+            }
 
             if let rec = pairing.record {
                 VStack(alignment: .leading, spacing: DesignSystem.grid8) {
@@ -210,7 +321,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Imports")
         } footer: {
-            SectionFooter(text: "Pairing files generated by idevice_pair, idevicepair or pymobiledevice3 are supported. Domain lists are one domain per line (.txt / .list) or a JSON array.")
+            SectionFooter(text: "Pairing files from idevice_pair, idevicepair or pymobiledevice3 — import the file or paste its text. Domain lists: one domain per line (.txt / .list) or a JSON array.")
         }
     }
 
@@ -252,10 +363,18 @@ struct SettingsView: View {
                     Text("Tunnel status")
                     Spacer()
                     if tunnel.tunnelActive {
-                        StatusBadge(text: "Local Tunnel Active", kind: .positive)
+                        StatusBadge(text: "Lockdown Tunnel Active", kind: .positive)
+                    } else if tunnel.anyTunnelActive {
+                        StatusBadge(text: "Tunnel (other subnet)", kind: .neutral)
                     } else {
                         StatusBadge(text: "Tunnel Not Detected", kind: .warning)
                     }
+                }
+                // Every discovered utun with address + MTU (sing-box / Clash
+                // TUN devices appear here with their configured MTU).
+                ForEach(tunnel.tunnelDetails) { info in
+                    LabeledRow(label: info.id,
+                               value: "\(info.address) · MTU \(info.mtu)\(info.isLockdown ? " · lockdown" : "")")
                 }
                 if !tunnel.tunnelActive {
                     HStack(spacing: DesignSystem.grid8) {
@@ -303,7 +422,7 @@ struct SettingsView: View {
             } header: {
                 SectionHeader(title: "Lockdown Pairing File Mode")
             } footer: {
-                SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port).")
+                SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
             }
 
             Section {
@@ -387,12 +506,12 @@ struct SettingsView: View {
                 Button {
                     UIPasteboard.general.string = snippetText
                 } label: {
-                    Label("Copy Routing Snippet", systemImage: "doc.on.doc")
+                    Label("Copy \(snippetProxy.title) Snippet", systemImage: "doc.on.doc")
                 }
             } header: {
                 SectionHeader(title: "External Proxy Routing")
             } footer: {
-                SectionFooter(text: "Map the imported domain list to \(settings.ntpBind.host):\(settings.ntpPort) in Shadowrocket, Surge, Stash or your LAN router so other devices and apps use iTimer's time.")
+                SectionFooter(text: "Map the imported domain list to \(settings.ntpBind.host):\(settings.ntpPort). Formats: sing-box and sing-box MT (JSON), Clash / mihomo (YAML hosts + fake-ip-filter), Shadowrocket, Surge, Stash, or dnsmasq for a LAN router.")
             }
         }
     }
@@ -422,6 +541,15 @@ struct SettingsView: View {
             LabeledRow(label: "Tunnel status", value: interceptorStatusText)
             LabeledRow(label: "Domains captured", value: "\(settings.ntpDomains.count)")
             LabeledRow(label: "Extension", value: extensionStatusText)
+            Stepper(value: $settings.tunnelMTU, in: 1280...9000, step: 20) {
+                HStack {
+                    Text("TUN MTU")
+                    Spacer()
+                    Text(String(settings.tunnelMTU))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+            }
             if settings.interceptorEnabled && !Self.hasTunnelCapability {
                 HStack {
                     StatusBadge(text: "Extension unavailable", kind: .warning)
@@ -434,7 +562,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "VPN Interceptor Mode")
         } footer: {
-            SectionFooter(text: "Intercepts DNS for the domain list and UDP port 123 inside iTimer via a NEPacketTunnelProvider, sharing state through the App Group group.com.itimer.shared.")
+            SectionFooter(text: "Intercepts DNS for the domain list and UDP port 123 inside iTimer via a NEPacketTunnelProvider, sharing state through the App Group group.com.itimer.shared. MTU applies on the next tunnel start; 1280 is the IPv6 minimum, 1400 the default.")
         }
     }
 
@@ -551,6 +679,84 @@ struct SettingsView: View {
                 })
     }
 
+    // MARK: Display & feel
+
+    private var displaySection: some View {
+        Section {
+            Toggle("24-hour clock", isOn: $settings.use24Hour)
+                .tint(DesignSystem.accent)
+            Toggle("Haptics on time actions", isOn: $settings.hapticsEnabled)
+                .tint(DesignSystem.accent)
+        } header: {
+            SectionHeader(title: "Display & Feel")
+        } footer: {
+            SectionFooter(text: "24-hour controls the big Clock readout. Haptics fire on apply, quick shifts, jumps and dice rolls.")
+        }
+    }
+
+    // MARK: Automation (URL scheme)
+
+    private var automationSection: some View {
+        Section {
+            LabeledRow(label: "Scheme", value: "itimer://")
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(Self.automationCheatsheet)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.primary.opacity(0.85))
+                    .textSelection(.enabled)
+                    .padding(DesignSystem.grid12)
+            }
+            .frame(maxHeight: 150)
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            Button {
+                UIPasteboard.general.string = Self.automationCheatsheet
+            } label: {
+                Label("Copy URL Examples", systemImage: "doc.on.doc")
+            }
+        } header: {
+            SectionHeader(title: "Automation & Shortcuts")
+        } footer: {
+            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://deep toggles the chaos engine; itimer://random?max=86400 is a one-shot dice jump.")
+        }
+    }
+
+    private static let automationCheatsheet = """
+    itimer://set?epoch=1767225600
+    itimer://set?date=2026-12-25T10:00:00Z
+    itimer://offset?seconds=3600
+    itimer://random?max=86400
+    itimer://deep          (on)
+    itimer://deep?off=1    (off)
+    itimer://deep?step=1   (one roll now)
+    itimer://freeze        (on)
+    itimer://freeze?off=1  (off)
+    itimer://sync
+    itimer://reset
+    """
+
+    // MARK: Danger zone
+
+    private var dangerZoneSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showingResetAllConfirm = true
+            } label: {
+                Label("Reset All Settings", systemImage: "arrow.counterclockwise")
+                    .foregroundColor(.red)
+            }
+            Button(role: .destructive) {
+                SharedStore.clearSyncLog()
+            } label: {
+                Label("Clear Sync Log", systemImage: "trash")
+                    .foregroundColor(.red)
+            }
+        } header: {
+            SectionHeader(title: "Danger Zone")
+        } footer: {
+            SectionFooter(text: "Reset All Settings keeps the pairing file and the current virtual time. Clear Sync Log wipes the recent activity list on Home.")
+        }
+    }
+
     // MARK: About
 
     private var aboutSection: some View {
@@ -613,6 +819,49 @@ struct SettingsView: View {
 
     private static func shortened(_ s: String) -> String {
         s.count <= 12 ? s : String(s.prefix(6)) + "…" + String(s.suffix(4))
+    }
+}
+
+/// Sheet for pasting a pairing record's raw plist / JSON text.
+struct PastePairingSheet: View {
+    @EnvironmentObject private var pairing: PairingStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    let onDone: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 220)
+                        .font(.system(size: 12, design: .monospaced))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } footer: {
+                    Text("Paste the full contents of a .mobiledevicepairing / .plist file (XML or binary-as-text won't work — use the file button for binary). JSON exports are accepted too.")
+                }
+            }
+            .navigationTitle("Paste Pairing File")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Import") {
+                        do {
+                            let message = try pairing.importPasted(text: text)
+                            onDone(message)
+                        } catch {
+                            onDone(error.localizedDescription)
+                        }
+                        dismiss()
+                    }
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
     }
 }
 
