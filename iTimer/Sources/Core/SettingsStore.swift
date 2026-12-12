@@ -239,7 +239,7 @@ final class SettingsStore: ObservableObject {
         customHost       = d.string(forKey: "itimer.customHost") ?? ""
         customPort       = d.string(forKey: "itimer.customPort") ?? "62078"
         lockdownPortMode = LockdownPortMode(rawValue: d.string(forKey: "itimer.lockdownPortMode") ?? "") ?? .standard
-        pushTimeZone     = d.object(forKey: "itimer.pushTimeZone") ?? true
+        pushTimeZone     = (d.object(forKey: "itimer.pushTimeZone") as? Bool) ?? true
         timeZoneID       = d.string(forKey: "itimer.timeZoneID") ?? TimeZone.current.identifier
         ntpPort          = UInt16(clamping: d.integer(forKey: "itimer.ntpPort") == 0 ? 12300 : d.integer(forKey: "itimer.ntpPort"))
         ntpBind          = NTPBindAddress(rawValue: d.string(forKey: "itimer.ntpBind") ?? "") ?? .loopback

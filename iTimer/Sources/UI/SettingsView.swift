@@ -539,7 +539,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section {
             LabeledRow(label: "Version", value: appVersion)
-            LabeledRow(label: "Build", value: buildFlavor)
+            LabeledRow(label: "Build", value: Self.buildFlavor)
             LabeledRow(label: "App Group", value: SharedStore.isAppGroupAvailable ? "group.com.itimer.shared" : "Unavailable (standard defaults)")
         } header: {
             SectionHeader(title: "About")
@@ -552,9 +552,10 @@ struct SettingsView: View {
 
     // MARK: Import handlers
 
-    private func handlePairingImport(_ result: Result<URL, Error>) {
+    private func handlePairingImport(_ result: Result<[URL], Error>) {
         switch result {
-        case .success(let url):
+        case .success(let urls):
+            guard let url = urls.first else { return }
             do {
                 try pairing.importFile(at: url)
                 importMessage = nil
@@ -568,9 +569,10 @@ struct SettingsView: View {
         }
     }
 
-    private func handleDomainImport(_ result: Result<URL, Error>) {
+    private func handleDomainImport(_ result: Result<[URL], Error>) {
         switch result {
-        case .success(let url):
+        case .success(let urls):
+            guard let url = urls.first else { return }
             let secured = url.startAccessingSecurityScopedResource()
             defer { if secured { url.stopAccessingSecurityScopedResource() } }
             do {

@@ -281,11 +281,10 @@ final class LockdownClient {
     // MARK: - Secure Transport
 
     /// Secure Transport IO callbacks. The connection pointer carries the fd.
-    private static func sslRead(_ connection: UnsafeMutableRawPointer?,
-                                _ data: UnsafeMutableRawPointer?,
-                                _ dataLength: UnsafeMutablePointer<Int>?) -> OSStatus {
-        guard let connection, let data, let dataLength else { return errSecParam }
-        let sock = Int32(bitPattern: UInt(bitPattern: connection))
+    private static func sslRead(_ connection: UnsafeRawPointer,
+                                _ data: UnsafeMutableRawPointer,
+                                _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
+        let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
         let n = recv(sock, data, dataLength.pointee, 0)
         if n == 0 { return errSSLClosedGraceful }
         if n < 0 { return errSecIO }
@@ -293,20 +292,42 @@ final class LockdownClient {
         return noErr
     }
 
-    private static func sslWrite(_ connection: UnsafeMutableRawPointer?,
-                                 _ data: UnsafeRawPointer?,
-                                 _ dataLength: UnsafeMutablePointer<Int>?) -> OSStatus {
-        guard let connection, let data, let dataLength else { return errSecParam }
-        let sock = Int32(bitPattern: UInt(bitPattern: connection))
+    private static func sslWrite(_ connection: UnsafeRawPointer,
+                                 _ data: UnsafeRawPointer,
+                                 _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
+        let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
         var offset = 0
         while offset < dataLength.pointee {
-            let n = send(sock, data.advanced(by: offset), dataLength.pointee - offset, 0)
+            let n = send(sock, data + offset, dataLength.pointee - offset, 0)
             if n < 0 { return errSecIO }
             if n == 0 { return errSSLClosedNoNotify }
             offset += n
         }
         dataLength.pointee = offset
         return noErr
+    }
+
+    // SSLSetAllowsAnyRoot and SSLCopyPeerCertificates were dropped from the
+    // public Swift interface in recent SDKs, but the C symbols still live in
+    // libSystem — reach them through dlsym so this source builds on any SDK
+    // while keeping manual pairing-root pinning.
+    @discardableResult
+    private static func sslSetAllowsAnyRoot(_ context: SSLContext, _ allows: Bool) -> OSStatus {
+        typealias Fn = @convention(c) (SSLContext, Bool) -> OSStatus
+        guard let sym = dlsym(dlopen(nil, RTLD_LAZY), "SSLSetAllowsAnyRoot") else {
+            return errSecParam
+        }
+        return unsafeBitCast(sym, to: Fn.self)(context, allows)
+    }
+
+    @discardableResult
+    private static func sslCopyPeerCertificates(_ context: SSLContext,
+                                                _ out: UnsafeMutablePointer<CFArray?>) -> OSStatus {
+        typealias Fn = @convention(c) (SSLContext, UnsafeMutablePointer<CFArray?>) -> OSStatus
+        guard let sym = dlsym(dlopen(nil, RTLD_LAZY), "SSLCopyPeerCertificates") else {
+            return errSecParam
+        }
+        return unsafeBitCast(sym, to: Fn.self)(context, out)
     }
 
     /// Layers Secure Transport over the existing socket fd using the imported
@@ -319,9 +340,9 @@ final class LockdownClient {
         }
         // The pairing root is not in the system trust store; evaluation is
         // done manually after the peer cert arrives.
-        SSLSetAllowsAnyRoot(ctx, true)
+        Self.sslSetAllowsAnyRoot(ctx, true)
         SSLSetSessionOption(ctx, SSLSessionOption.breakOnServerAuth, true)
-        SSLSetIOFuncs(ctx, Self.sslRead, Self.sslWrite)
+        SSLSetIOFuncs(ctx, sslRead, sslWrite)
         SSLSetConnection(ctx, UnsafeMutableRawPointer(bitPattern: Int(fd)))
         // Present the imported HostCertificate + HostPrivateKey.
         SSLSetCertificate(ctx, [config.identity] as CFArray)
@@ -344,7 +365,7 @@ final class LockdownClient {
     /// Pins the device certificate chain against the pairing RootCertificate.
     private func verifyPeer(ctx: SSLContext, root: SecCertificate) throws {
         var peerPtr: CFArray?
-        guard SSLCopyPeerCertificates(ctx, &peerPtr) == noErr,
+        guard Self.sslCopyPeerCertificates(ctx, &peerPtr) == noErr,
               let certs = peerPtr as? [SecCertificate],
               let leaf = certs.first else {
             throw LockdownError.peerCertificateRejected
@@ -425,7 +446,7 @@ final class LockdownClient {
             if let ssl {
                 var processed = 0
                 let status = chunk.withUnsafeMutableBytes { raw in
-                    SSLRead(ssl, raw.baseAddress, want, &processed)
+                    SSLRead(ssl, raw.baseAddress!, want, &processed)
                 }
                 if status == errSSLClosedGraceful && processed == 0 {
                     throw LockdownError.handshakeFailed("connection closed mid-frame")

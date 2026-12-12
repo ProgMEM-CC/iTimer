@@ -153,7 +153,16 @@ final class PairingStore: ObservableObject {
     // MARK: PEM helpers
 
     nonisolated static func pemFromDER(derData: Data, label: String) -> String {
-        Self.wrapPEM(derData.base64EncodedString(options: [.lineLength(64)]), label: label)
+        // 64-character PEM lines, exactly like openssl encodes pairing keys.
+        let b64 = derData.base64EncodedString()
+        var lines: [String] = []
+        var idx = b64.startIndex
+        while idx < b64.endIndex {
+            let end = b64.index(idx, offsetBy: 64, limitedBy: b64.endIndex) ?? b64.endIndex
+            lines.append(String(b64[idx..<end]))
+            idx = end
+        }
+        return Self.wrapPEM(lines.joined(separator: "\n"), label: label)
     }
 
     nonisolated static func pemFromDER(base64Body: String, label: String) -> String {
@@ -175,12 +184,12 @@ final class PairingStore: ObservableObject {
         // Remove stale copies, then add both to the keychain.
         SecItemDelete([kSecClass as String: kSecClassCertificate,
                        kSecValueRef as String: cert] as [String: Any] as CFDictionary)
-        SecItemDelete([kSecClass as String: kSecClassPrivateKey,
+        SecItemDelete([kSecClass as String: kSecClassKey,
                        kSecValueRef as String: key] as [String: Any] as CFDictionary)
 
         let addCert: [String: Any] = [kSecClass as String: kSecClassCertificate,
                                       kSecValueRef as String: cert]
-        let addKey: [String: Any]  = [kSecClass as String: kSecClassPrivateKey,
+        let addKey: [String: Any]  = [kSecClass as String: kSecClassKey,
                                       kSecValueRef as String: key]
         guard SecItemAdd(addCert as CFDictionary, nil) == errSecSuccess,
               SecItemAdd(addKey as CFDictionary, nil) == errSecSuccess else { return nil }

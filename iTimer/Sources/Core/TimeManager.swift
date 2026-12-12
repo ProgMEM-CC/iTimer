@@ -70,11 +70,9 @@ final class TimeManager: ObservableObject {
         let anchor = SharedStore.loadAnchor()
         targetEpoch = anchor?.targetEpoch ?? Date().timeIntervalSince1970
         anchorUptime = anchor?.anchorUptime ?? ProcessInfo.processInfo.systemUptime
-        anchorEpoch = targetEpoch
-        anchorUptimeSnapshot = anchorUptime
         overrideEnabled = SharedStore.isTimeOverrideEnabled()
         freezeEnabled = SharedStore.isFreezeTimeEnabled()
-        freezeSnapshot = freezeEnabled
+        box = AnchorBox(epoch: targetEpoch, uptime: anchorUptime, frozen: freezeEnabled)
         if anchor == nil {
             SharedStore.saveAnchor(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
         }
@@ -94,10 +92,41 @@ final class TimeManager: ObservableObject {
     // virtual clock can be read from any execution context (NTP reply path,
     // packet-tunnel bridging, sync engine) without hopping to the main actor.
 
-    private let anchorLock = NSLock()
-    private var anchorEpoch: Double
-    private var anchorUptimeSnapshot: Double
-    private var freezeSnapshot: Bool
+    /// Lock-protected copy of the anchor + freeze flag, readable from any
+    /// thread. `@unchecked Sendable` is sound: every access holds `lock`.
+    private final class AnchorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var epoch: Double
+        private var uptime: Double
+        private var frozen: Bool
+
+        init(epoch: Double, uptime: Double, frozen: Bool) {
+            self.epoch = epoch
+            self.uptime = uptime
+            self.frozen = frozen
+        }
+
+        func get() -> (epoch: Double, uptime: Double, frozen: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (epoch, uptime, frozen)
+        }
+
+        func set(epoch: Double, uptime: Double) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.epoch = epoch
+            self.uptime = uptime
+        }
+
+        func setFrozen(_ frozen: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.frozen = frozen
+        }
+    }
+
+    private let box: AnchorBox
 
     nonisolated static func computeVirtualNow(targetEpoch: Double, anchorUptime: Double) -> Date {
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -116,26 +145,19 @@ final class TimeManager: ObservableObject {
 
     /// Thread-safe copy of the current anchor.
     nonisolated var anchorSnapshot: (targetEpoch: Double, anchorUptime: Double) {
-        anchorLock.lock()
-        defer { anchorLock.unlock() }
-        return (anchorEpoch, anchorUptimeSnapshot)
+        let s = box.get()
+        return (s.epoch, s.uptime)
     }
 
     /// Thread-safe freeze flag, mirrored from the MainActor property.
     nonisolated var isFrozen: Bool {
-        anchorLock.lock()
-        defer { anchorLock.unlock() }
-        return freezeSnapshot
+        box.get().frozen
     }
 
     /// The live virtual clock, callable from any thread. Frozen → constant.
     nonisolated var currentVirtualNow: Date {
-        anchorLock.lock()
-        let epoch = anchorEpoch
-        let uptime = anchorUptimeSnapshot
-        let frozen = freezeSnapshot
-        anchorLock.unlock()
-        return Self.computeVirtualNow(targetEpoch: epoch, anchorUptime: uptime, frozen: frozen)
+        let s = box.get()
+        return Self.computeVirtualNow(targetEpoch: s.epoch, anchorUptime: s.uptime, frozen: s.frozen)
     }
 
     /// Offset between virtual clock and real wall clock (seconds).
@@ -145,16 +167,11 @@ final class TimeManager: ObservableObject {
     }
 
     private func publishAnchorSnapshot() {
-        anchorLock.lock()
-        anchorEpoch = targetEpoch
-        anchorUptimeSnapshot = anchorUptime
-        anchorLock.unlock()
+        box.set(epoch: targetEpoch, uptime: anchorUptime)
     }
 
     private func publishFreezeSnapshot() {
-        anchorLock.lock()
-        freezeSnapshot = freezeEnabled
-        anchorLock.unlock()
+        box.setFrozen(freezeEnabled)
     }
 
     // MARK: Master toggle

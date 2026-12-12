@@ -76,7 +76,7 @@ enum SharedStore {
 
     static func bumpNTPRequestCount() {
         let d = defaults
-        d.set(integer(forKey: Key.spoofedNTPRequests) + 1, forKey: Key.spoofedNTPRequests)
+        d.set(d.integer(forKey: Key.spoofedNTPRequests) + 1, forKey: Key.spoofedNTPRequests)
         NotificationCenter.default.post(name: .ntpRequestCountDidChange, object: nil)
     }
 

@@ -59,9 +59,9 @@ final class NTPServerEngine: ObservableObject {
 
         let params = NWParameters.udp
         // Bind to the configured address (all interfaces or loopback only).
-        params.requiredLocalEndpoint = NWEndpoint.hostAndPort(
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(rawValue: port)!)
+            port: NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(rawValue: 12300)!)
         // Allow the port to be reused across quick restarts.
         params.allowLocalEndpointReuse = true
 
