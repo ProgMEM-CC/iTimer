@@ -71,13 +71,14 @@ final class TimeManager: ObservableObject {
         targetEpoch = anchor?.targetEpoch ?? Date().timeIntervalSince1970
         anchorUptime = anchor?.anchorUptime ?? ProcessInfo.processInfo.systemUptime
         overrideEnabled = SharedStore.isTimeOverrideEnabled()
-        freezeEnabled = SharedStore.isFreezeTimeEnabled()
-        box = AnchorBox(epoch: targetEpoch, uptime: anchorUptime, frozen: freezeEnabled)
+        let frozen = SharedStore.isFreezeTimeEnabled()
+        freezeEnabled = frozen
+        box = AnchorBox(epoch: targetEpoch, uptime: anchorUptime, frozen: frozen)
         if anchor == nil {
             SharedStore.saveAnchor(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
         }
         virtualNow = Self.computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime,
-                                            frozen: freezeEnabled)
+                                            frozen: frozen)
         startTimers()
     }
 
