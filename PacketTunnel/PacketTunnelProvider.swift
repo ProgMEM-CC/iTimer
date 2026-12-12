@@ -31,12 +31,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var freezeEnabled: Bool = false
     private var domains: [String] = []
 
-    override func startTunnel(options: [String: Any]?,
-                              completionHandler: @escaping (Error?) -> Void) {
+    override func startTunnel(options: [String: Any]? = nil) async throws {
         // Claim ONLY the synthetic capture range; the default route stays on
         // the physical interface so the device keeps full connectivity.
-        let settings = NEPacketTunnelNetworkSettings(address: "198.18.0.1",
-                                                     subnetMask: "255.255.255.0")
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
         settings.mtu = 1400
         // Per spec: capture all networks at the provider level. The claimed
         // routes below stay limited to the synthetic capture range, so only
@@ -45,7 +43,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         // physical interface and ordinary connectivity is preserved.
         settings.includeAllNetworks = true
         settings.iPv4Settings.includedRoutes = [
-            NEIPv4Route(subnetAddress: TunnelSharedState.captureSubnet,
+            NEIPv4Route(destinationAddress: TunnelSharedState.captureSubnet,
                         subnetMask: "255.255.255.0"),
         ]
         settings.iPv4Settings.excludedRoutes = []
@@ -59,16 +57,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
         reloadSharedState()
 
-        setTunnelNetworkSettings(settings) { [weak self] error in
-            if let error {
-                self?.log.error("tunnel settings failed: \(error.localizedDescription)")
-                completionHandler(error)
-            } else {
-                self?.log.info("packet tunnel up — capturing \(self?.domains.count ?? 0) NTP domains")
-                completionHandler(nil)
-                self?.readPacketsLoop()
-            }
+        do {
+            try await setTunnelNetworkSettings(settings)
+        } catch {
+            log.error("tunnel settings failed: \(error.localizedDescription)")
+            throw error
         }
+        log.info("packet tunnel up — capturing \(domains.count) NTP domains")
+        readPacketsLoop()
     }
 
     override func stopTunnel(with reason: NEProviderStopReason,
@@ -179,7 +175,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                           srcPort: UInt16, dstPort: UInt16) {
         let packet = PacketBuilder.ipv4UDP(payload, source: source, dest: dest,
                                            srcPort: srcPort, dstPort: dstPort)
-        packetFlow.writePackets([packet], with: [NSNumber(value: AF_INET)])
+        packetFlow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
     }
 }
 
