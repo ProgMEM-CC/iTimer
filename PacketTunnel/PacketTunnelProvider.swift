@@ -58,7 +58,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         // MTU is user-configurable (Settings ▸ VPN Interceptor); 1280 is the
         // IPv6 minimum, 1400 the default, larger = less per-packet overhead
         // on the hijacked NTP flows — mirror the TUN presets sing-box offers.
-        settings.mtu = TunnelSharedState.loadMTU()
+        // NEPacketTunnelNetworkSettings.mtu is an NSNumber (not Int).
+        settings.mtu = NSNumber(value: TunnelSharedState.loadMTU())
         // Only the synthetic capture range is routed into the provider, so
         // just the flows it actually handles (hijacked DNS + NTP to
         // 198.18.0.100) enter the tunnel — the default route remains on the

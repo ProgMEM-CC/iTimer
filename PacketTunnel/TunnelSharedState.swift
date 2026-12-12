@@ -40,7 +40,7 @@ enum TunnelSharedState {
     /// IPv6 minimum, sing-box/Clash presets typically sit between the two.
     static func loadMTU() -> Int {
         let stored = defaults.integer(forKey: "itimer.tunnelMTU")
-        return (900...9000).contains(stored) ? stored : 1400
+        return (1280...9000).contains(stored) ? stored : 1400
     }
 
     /// Synthetic IPv4 range used to capture NTP traffic inside the tunnel.
