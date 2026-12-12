@@ -280,33 +280,6 @@ final class LockdownClient {
 
     // MARK: - Secure Transport
 
-    /// Secure Transport IO callbacks. The connection pointer carries the fd.
-    private static func sslRead(_ connection: UnsafeRawPointer,
-                                _ data: UnsafeMutableRawPointer,
-                                _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
-        let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
-        let n = recv(sock, data, dataLength.pointee, 0)
-        if n == 0 { return errSSLClosedGraceful }
-        if n < 0 { return errSecIO }
-        dataLength.pointee = n
-        return noErr
-    }
-
-    private static func sslWrite(_ connection: UnsafeRawPointer,
-                                 _ data: UnsafeRawPointer,
-                                 _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
-        let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
-        var offset = 0
-        while offset < dataLength.pointee {
-            let n = send(sock, data + offset, dataLength.pointee - offset, 0)
-            if n < 0 { return errSecIO }
-            if n == 0 { return errSSLClosedNoNotify }
-            offset += n
-        }
-        dataLength.pointee = offset
-        return noErr
-    }
-
     // SSLSetAllowsAnyRoot and SSLCopyPeerCertificates were dropped from the
     // public Swift interface in recent SDKs, but the C symbols still live in
     // libSystem — reach them through dlsym so this source builds on any SDK
@@ -342,7 +315,35 @@ final class LockdownClient {
         // done manually after the peer cert arrives.
         Self.sslSetAllowsAnyRoot(ctx, true)
         SSLSetSessionOption(ctx, SSLSessionOption.breakOnServerAuth, true)
-        SSLSetIOFuncs(ctx, Self.sslRead, Self.sslWrite)
+        // IO callbacks: literal closures (non-capturing, so they form valid
+        // @convention(c) function pointers); the socket fd travels through
+        // the connection pointer set by SSLSetConnection below.
+        SSLSetIOFuncs(
+            ctx,
+            { (_ connection: UnsafeRawPointer,
+               _ data: UnsafeMutableRawPointer,
+               _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus in
+                let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
+                let n = recv(sock, data, dataLength.pointee, 0)
+                if n == 0 { return errSSLClosedGraceful }
+                if n < 0 { return errSecIO }
+                dataLength.pointee = n
+                return noErr
+            },
+            { (_ connection: UnsafeRawPointer,
+               _ data: UnsafeRawPointer,
+               _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus in
+                let sock = Int32(truncatingIfNeeded: Int(bitPattern: connection))
+                var offset = 0
+                while offset < dataLength.pointee {
+                    let n = send(sock, data + offset, dataLength.pointee - offset, 0)
+                    if n < 0 { return errSecIO }
+                    if n == 0 { return errSSLClosedNoNotify }
+                    offset += n
+                }
+                dataLength.pointee = offset
+                return noErr
+            })
         SSLSetConnection(ctx, UnsafeMutableRawPointer(bitPattern: Int(fd)))
         // Present the imported HostCertificate + HostPrivateKey.
         SSLSetCertificate(ctx, [config.identity] as CFArray)
