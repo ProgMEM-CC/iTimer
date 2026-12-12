@@ -43,8 +43,10 @@ final class PairingStore: ObservableObject {
     @Published private(set) var record: PairingRecord?
     @Published private(set) var lastError: String?
 
-    private static let keychainService = "com.itimer.pairing"
-    private static let keychainAccount = "lockdown-pairing"
+    // String constants are Sendable; `nonisolated` keeps them usable from
+    // keychain helpers regardless of future default-actor isolation changes.
+    private nonisolated static let keychainService = "com.itimer.pairing"
+    private nonisolated static let keychainAccount = "lockdown-pairing"
 
     private init() {
         record = Self.loadFromKeychain()

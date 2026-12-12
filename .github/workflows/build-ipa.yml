@@ -16,6 +16,18 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Show SDK capability diagnostics
+        # Dump the NetworkExtension Swift interface lines around the override
+        # points so any future API drift (startTunnel, packetFlow writes,
+        # settings initializers) is visible directly in the build log.
+        run: |
+          SDK_DIR="$(xcrun --sdk iphoneos --show-sdk-path)"
+          IFACE_DIR="$SDK_DIR/System/Library/Frameworks/NetworkExtension.framework/Modules/NetworkExtension.swiftmodule"
+          find "$IFACE_DIR" -name "*.swiftinterface" -exec \
+            grep -Hn "func startTunnel\|func stopTunnel\|init(tunnelRemoteAddress" {} \; | head -20 || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
       - name: Build both unsigned IPAs and the source archive
         # Scripts/build.sh generates iTimer.xcodeproj with xcodegen, ensures
         # the AppIcon PNG exists (pure-stdlib generator), builds the

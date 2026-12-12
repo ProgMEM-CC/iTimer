@@ -379,9 +379,8 @@ final class LockdownClient {
         }
         SecTrustSetAnchorCertificates(trust, [root] as CFArray)
         SecTrustSetAnchorCertificatesOnly(trust, true)
-        var result: SecTrustResultType = .invalid
-        guard SecTrustEvaluate(trust, &result) == errSecSuccess,
-              result == .unspecified || result == .proceed else {
+        var cfError: CFError?
+        guard SecTrustEvaluateWithError(trust, &cfError) else {
             throw LockdownError.peerCertificateRejected
         }
     }

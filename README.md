@@ -1,8 +1,13 @@
 # iTimer
 
-A production-quality iOS 17+ app, built entirely in Swift and SwiftUI, that
+A production-quality iOS 18+ app, built entirely in Swift and SwiftUI, that
 acts as a custom time manager, a local RFC 5905 NTP time server, and a
 `lockdownd` pairing-file clock setter with full StosVPN / LocalDevVPN support.
+
+Runs on iOS 18, 26 and 27 — the code uses only APIs present in the iOS 18
+SDK and builds cleanly against the iOS 26 SDK (CI-verified); no 26/27-only
+APIs are required, so the same unsigned IPAs install and run across all three
+generations.
 
 ## Feature summary
 
@@ -19,7 +24,8 @@ acts as a custom time manager, a local RFC 5905 NTP time server, and a
 
 ## Requirements
 
-- macOS with Xcode 15 or later (iOS 17 SDK)
+- macOS with Xcode 16 or later (iOS 18 SDK); Xcode 26 works too (CI builds
+  on its iOS 26 SDK)
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`
 
 ## Building

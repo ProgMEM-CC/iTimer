@@ -4,11 +4,11 @@ import OSLog
 
 /// PacketTunnel network extension (iTimer-Full build only).
 ///
-/// Design: instead of `includeAllNetworks = true` (which cuts the device off
-/// from the internet when the tunnel has no upstream), the tunnel claims ONLY
-/// the synthetic 198.18.0.0/24 benchmark range. DNS settings advertise the
-/// tunnel's own resolver and `matchDomains` limits hijacking to the configured
-/// NTP domain list. The result:
+/// Design: the tunnel claims ONLY the synthetic 198.18.0.0/24 benchmark range
+/// (`includeAllNetworks` was dropped from recent SDKs — and it would have cut
+/// the device off from the internet when the tunnel has no upstream anyway).
+/// DNS settings advertise the tunnel's own resolver and `matchDomains` limits
+/// hijacking to the configured NTP domain list. The result:
 ///
 ///   • DNS A queries for e.g. `time.apple.com` are answered locally with
 ///     198.18.0.100, so NTP clients connect to iTimer;
@@ -31,22 +31,23 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var freezeEnabled: Bool = false
     private var domains: [String] = []
 
-    override func startTunnel(options: [String: Any]? = nil) async throws {
+    override func startTunnel(options: [String: Any]?) async throws {
         // Claim ONLY the synthetic capture range; the default route stays on
         // the physical interface so the device keeps full connectivity.
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
         settings.mtu = 1400
-        // Per spec: capture all networks at the provider level. The claimed
-        // routes below stay limited to the synthetic capture range, so only
-        // traffic the provider actually handles (hijacked DNS + NTP to
-        // 198.18.0.100) enters the flow — the default route remains on the
+        // Only the synthetic capture range is routed into the provider, so
+        // just the flows it actually handles (hijacked DNS + NTP to
+        // 198.18.0.100) enter the tunnel — the default route remains on the
         // physical interface and ordinary connectivity is preserved.
-        settings.includeAllNetworks = true
-        settings.iPv4Settings.includedRoutes = [
+        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"],
+                                  subnetMasks: ["255.255.255.0"])
+        ipv4.includedRoutes = [
             NEIPv4Route(destinationAddress: TunnelSharedState.captureSubnet,
                         subnetMask: "255.255.255.0"),
         ]
-        settings.iPv4Settings.excludedRoutes = []
+        ipv4.excludedRoutes = []
+        settings.iPv4Settings = ipv4
 
         // DNS: advertise our synthetic resolver and match ONLY the NTP
         // domain list — an empty matchDomains entry would hijack every
@@ -63,7 +64,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             log.error("tunnel settings failed: \(error.localizedDescription)")
             throw error
         }
-        log.info("packet tunnel up — capturing \(domains.count) NTP domains")
+        log.info("packet tunnel up — capturing \(self.domains.count) NTP domains")
         readPacketsLoop()
     }
 

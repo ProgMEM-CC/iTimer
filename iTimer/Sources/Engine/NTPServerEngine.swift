@@ -37,7 +37,9 @@ final class NTPServerEngine: ObservableObject {
     @Published private(set) var lastError: String?
 
     private var listener: NWListener?
-    private let queue = DispatchQueue(label: "com.itimer.ntp", qos: .userInitiated)
+    // Constant Sendable queue used for all socket IO; `nonisolated` so
+    // `handle`/`receiveLoop` can touch it from any execution context.
+    private nonisolated let socketQueue = DispatchQueue(label: "com.itimer.ntp", qos: .userInitiated)
 
     private init() {
         // Restore persisted counter so the readout survives restarts.
@@ -67,9 +69,9 @@ final class NTPServerEngine: ObservableObject {
 
         do {
             let l = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
-            let newSocketQueue = queue
+            let newSocketQueue = socketQueue
             l.newConnectionHandler = { [weak self] connection in
-                self?.queue.async {
+                self?.socketQueue.async {
                     self?.handle(connection: connection)
                 }
             }
@@ -122,13 +124,16 @@ final class NTPServerEngine: ObservableObject {
     }
 
     // MARK: Request handling
+    //
+    // Socket IO runs on `socketQueue`; the only MainActor state is the published
+    // counter/error, touched via explicit Task { @MainActor } hops.
 
-    private func handle(connection: NWConnection) {
-        connection.start(queue: queue)
+    private nonisolated func handle(connection: NWConnection) {
+        connection.start(queue: socketQueue)
         receiveLoop(connection: connection)
     }
 
-    private func receiveLoop(connection: NWConnection) {
+    private nonisolated func receiveLoop(connection: NWConnection) {
         connection.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             if let error {
@@ -157,7 +162,7 @@ final class NTPServerEngine: ObservableObject {
                 let timeManager = TimeManager.shared
                 let virtualNow = timeManager.currentVirtualNow
                 let stratum = settings.ntpStratum
-                self.queue.async {
+                self.socketQueue.async {
                     let packet = Self.buildResponse(request: data,
                                                     virtualNow: virtualNow,
                                                     stratum: stratum)

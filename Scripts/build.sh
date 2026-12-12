@@ -6,8 +6,9 @@
 #   ./Scripts/build.sh full       → iTimer-Full-unsigned.ipa only
 #   ./Scripts/build.sh src        → iTimer-src.zip only
 #
-# Requirements: macOS with Xcode 15+ (iOS 17 SDK), `xcodegen`
-# (brew install xcodegen). Runs entirely with code signing disabled.
+# Requirements: macOS with Xcode 16+ (iOS 18 SDK); Xcode 26 also works
+# (CI builds with the iOS 26 SDK), `xcodegen` (brew install xcodegen).
+# Runs entirely with code signing disabled.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
