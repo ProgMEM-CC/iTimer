@@ -342,7 +342,7 @@ final class LockdownClient {
         // done manually after the peer cert arrives.
         Self.sslSetAllowsAnyRoot(ctx, true)
         SSLSetSessionOption(ctx, SSLSessionOption.breakOnServerAuth, true)
-        SSLSetIOFuncs(ctx, sslRead, sslWrite)
+        SSLSetIOFuncs(ctx, Self.sslRead, Self.sslWrite)
         SSLSetConnection(ctx, UnsafeMutableRawPointer(bitPattern: Int(fd)))
         // Present the imported HostCertificate + HostPrivateKey.
         SSLSetCertificate(ctx, [config.identity] as CFArray)
