@@ -17,16 +17,20 @@ jobs:
         run: brew install xcodegen
 
       - name: Show SDK capability diagnostics
-        # Dump the NetworkExtension Swift interface lines around the override
-        # points so any future API drift (startTunnel, packetFlow writes,
-        # settings initializers) is visible directly in the build log.
+        # Dump the NetworkExtension override points from the toolchain's
+        # prebuilt Swift modules (Xcode 26 keeps swiftinterfaces there, not
+        # in the SDK) so any future API drift is visible in the build log.
         run: |
-          SDK_DIR="$(xcrun --sdk iphoneos --show-sdk-path)"
-          IFACE_DIR="$SDK_DIR/System/Library/Frameworks/NetworkExtension.framework/Modules/NetworkExtension.swiftmodule"
-          find "$IFACE_DIR" -name "*.swiftinterface" -exec \
-            grep -Hn "func startTunnel\|func stopTunnel\|init(tunnelRemoteAddress" {} \; | head -20 || true
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+          TC_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos"
+          IFACE="$(find "$TC_LIB" -name "NetworkExtension.swiftinterface" 2>/dev/null | head -1)"
+          if [ -n "$IFACE" ]; then
+            grep -n "func startTunnel\|func stopTunnel\|tunnelRemoteAddress" "$IFACE" | head -20
+          else
+            echo "swiftinterface not found — listing toolchain module dirs"
+            find "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" -maxdepth 3 -name "*NetworkExtension*" 2>/dev/null | head -10
+          fi
 
       - name: Build both unsigned IPAs and the source archive
         # Scripts/build.sh generates iTimer.xcodeproj with xcodegen, ensures

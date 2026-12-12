@@ -23,8 +23,14 @@ src:
 
 all: project freesign full src
 
+sweetpad:
+	@command -v xcodegen >/dev/null 2>&1 || { echo "ERROR: xcodegen not found (brew install xcodegen)"; exit 1; }
+	xcodegen --spec project.yml
+	@command -v sweetpad >/dev/null 2>&1 || { echo "ERROR: sweetpad not found (brew install sweetpad-dev/tap/sweetpad)"; exit 1; }
+	sweetpad build --scheme iTimer-FreeSign --configuration Release
+
 clean:
 	rm -rf build out iTimer.xcodeproj
 	@echo "cleaned."
 
-.PHONY: HELP project freesign full src all clean
+.PHONY: HELP project freesign full src all sweetpad clean

@@ -1,0 +1,72 @@
+{
+  // Tasks see: https://code.visualstudio.com/docs/editor/tasks
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "sweetpad: generate Xcode project (xcodegen)",
+      "type": "shell",
+      "command": "xcodegen generate",
+      "args": ["--spec", "project.yml"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: build iTimer-FreeSign (Release, unsigned)",
+      "type": "shell",
+      "command": "sweetpad",
+      "args": [
+        "build",
+        "--scheme", "iTimer-FreeSign",
+        "--configuration", "Release",
+        "--"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "dependsOn": ["sweetpad: generate Xcode project (xcodegen)"],
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: build iTimer-Full (Release, unsigned)",
+      "type": "shell",
+      "command": "sweetpad",
+      "args": [
+        "build",
+        "--scheme", "iTimer-Full",
+        "--configuration", "Release",
+        "--"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": ["sweetpad: generate Xcode project (xcodegen)"],
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: package unsigned IPAs + source zip",
+      "type": "shell",
+      "command": "bash",
+      "args": ["Scripts/build.sh", "all"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": ["sweetpad: build iTimer-FreeSign (Release, unsigned)"],
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: run on simulator (iTimer-FreeSign)",
+      "type": "shell",
+      "command": "sweetpad run --scheme iTimer-FreeSign --on booted",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

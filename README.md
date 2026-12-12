@@ -64,6 +64,31 @@ Each `.app` is placed in a `Payload/` folder and zipped into an unsigned IPA:
   `com.apple.developer.networking.networkextension` entitlement. For
   TrollStore, paid developer, or enterprise signing.
 
+### Building with Sweetpad (VS Code / Cursor)
+
+The repo is wired for [Sweetpad](https://sweetpad.hyzyla.dev) ("xcodebuild
+for humans"): `sweetpad.toml` pins the scheme, Release configuration and the
+unsigned-build code-signing args, and `.vscode/` carries the recommended
+extensions plus tasks for building both schemes and packaging the IPAs.
+
+```bash
+brew install sweetpad-dev/tap/sweetpad xcodegen   # CLI + project generator
+xcodegen generate                                  # iTimer.xcodeproj from project.yml
+sweetpad build                                     # iTimer-FreeSign, Release, unsigned
+```
+
+The same flags live in `sweetpad.toml` → `[xcodebuild] args`, so the plain
+`sweetpad build` above already runs with `CODE_SIGNING_ALLOWED=NO` etc.
+`make sweetpad` regenerates the project and builds in one step. Note that
+`sweetpad archive` always signs an export — for the **unsigned IPAs** keep
+using `./Scripts/build.sh` (or the VS Code task "sweetpad: package unsigned
+IPAs + source zip", which calls it after a Sweetpad build).
+
+In VS Code / Cursor: install the recommended extensions (the workspace
+prompts once), then run the task "sweetpad: build iTimer-FreeSign (Release,
+unsigned)" — or use the Sweetpad sidebar's ▶️ buttons; the schemes
+`iTimer-FreeSign` and `iTimer-Full` appear there automatically.
+
 ## Source layout
 
 ```

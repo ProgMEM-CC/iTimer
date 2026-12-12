@@ -31,9 +31,32 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private var freezeEnabled: Bool = false
     private var domains: [String] = []
 
-    override func startTunnel(options: [String: Any]?) async throws {
-        // Claim ONLY the synthetic capture range; the default route stays on
-        // the physical interface so the device keeps full connectivity.
+#if swift(>=6.2)
+    // Xcode 26+ SDKs (iOS 26.5): startTunnel is async-only, takes NSObject
+    // options and spells the IPv4 settings property `ipv4Settings`. Xcode 27
+    // keeps this branch.
+    override func startTunnel(options: [String: NSObject]? = nil) async throws {
+        try await startTunnelCommon()
+    }
+#else
+    // Xcode 16 SDK (iOS 18): classic completion-handler form; the shared
+    // async body runs in a Task.
+    override func startTunnel(options: [String: Any]?,
+                              completionHandler: @escaping (Error?) -> Void) {
+        Task {
+            do {
+                try await startTunnelCommon()
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
+        }
+    }
+#endif
+
+    /// Shared bring-up for both SDK generations: claims only the synthetic
+    /// capture range, installs DNS settings and starts the packet loop.
+    private func startTunnelCommon() async throws {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "198.18.0.1")
         settings.mtu = 1400
         // Only the synthetic capture range is routed into the provider, so
@@ -47,7 +70,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                         subnetMask: "255.255.255.0"),
         ]
         ipv4.excludedRoutes = []
-        settings.iPv4Settings = ipv4
+        settings.ipv4Settings = ipv4
 
         // DNS: advertise our synthetic resolver and match ONLY the NTP
         // domain list — an empty matchDomains entry would hijack every
