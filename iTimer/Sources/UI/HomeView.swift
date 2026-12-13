@@ -1356,30 +1356,41 @@ struct DriftSparkline: View {
                 }
             }
             GeometryReader { geo in
-                let midY: CGFloat = geo.size.height / 2
-                let scale: CGFloat = geo.size.height / 2 / CGFloat(max(threshold, 0.5))
-                let halfHeight: CGFloat = geo.size.height / 2
-                let barW: CGFloat = Self.barWidth(sampleCount: samples.count,
-                                                   total: geo.size.width)
+                let chartHeight: CGFloat = geo.size.height
                 ZStack(alignment: .leading) {
                     Rectangle()
                         .fill(Self.midline)
                         .frame(height: 1)
-                        .offset(y: midY - 0.5)
-                    HStack(alignment: .center, spacing: 1) {
-                        ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
-                            DriftSparkBar(sample: sample,
-                                          scale: scale,
-                                          halfHeight: halfHeight,
-                                          width: barW,
-                                          overThreshold: abs(sample) > threshold)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, height: geo.size.height)
+                        .offset(y: chartHeight / 2 - 0.5)
+                    Self.barsView(samples: samples,
+                                  threshold: threshold,
+                                  width: geo.size.width,
+                                  height: chartHeight)
                 }
             }
             .frame(height: 44)
         }
+    }
+
+    /// The bar row, built standalone so the GeometryReader closure stays
+    /// trivial for the type-checker.
+    private static func barsView(samples: [Double],
+                                 threshold: Double,
+                                 width: CGFloat,
+                                 height: CGFloat) -> some View {
+        let scale: CGFloat = height / 2 / CGFloat(max(threshold, 0.5))
+        let halfHeight: CGFloat = height / 2
+        let barW: CGFloat = barWidth(sampleCount: samples.count, total: width)
+        return HStack(alignment: .center, spacing: 1) {
+            ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
+                DriftSparkBar(sample: sample,
+                              scale: scale,
+                              halfHeight: halfHeight,
+                              width: barW,
+                              overThreshold: abs(sample) > threshold)
+            }
+        }
+        .frame(maxWidth: .infinity, height: height)
     }
 
     /// Bar width so the history fills the available width at the 120-sample
