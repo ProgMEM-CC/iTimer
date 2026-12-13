@@ -1356,8 +1356,11 @@ struct DriftSparkline: View {
                 }
             }
             GeometryReader { geo in
-                let midY = geo.size.height / 2
-                let scale = geo.size.height / 2 / max(threshold, 0.5)
+                let midY: CGFloat = geo.size.height / 2
+                let scale: CGFloat = geo.size.height / 2 / CGFloat(max(threshold, 0.5))
+                let halfHeight: CGFloat = geo.size.height / 2
+                let barW: CGFloat = Self.barWidth(sampleCount: samples.count,
+                                                   total: geo.size.width)
                 ZStack(alignment: .leading) {
                     Rectangle()
                         .fill(Self.midline)
@@ -1365,14 +1368,11 @@ struct DriftSparkline: View {
                         .offset(y: midY - 0.5)
                     HStack(alignment: .center, spacing: 1) {
                         ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
-                            Rectangle()
-                                .fill(abs(sample) > threshold
-                                      ? DesignSystem.error.opacity(0.75)
-                                      : DesignSystem.accent.opacity(0.55))
-                                .frame(width: barWidth(total: geo.size.width),
-                                       height: min(max(abs(sample) * scale, sample == 0 ? 0.5 : 1.5),
-                                                  geo.size.height / 2))
-                                .offset(y: sample >= 0 ? -abs(sample) * scale / 2 : abs(sample) * scale / 2)
+                            DriftSparkBar(sample: sample,
+                                          scale: scale,
+                                          halfHeight: halfHeight,
+                                          width: barW,
+                                          overThreshold: abs(sample) > threshold)
                         }
                     }
                     .frame(maxWidth: .infinity, height: geo.size.height)
@@ -1384,8 +1384,30 @@ struct DriftSparkline: View {
 
     /// Bar width so the history fills the available width at the 120-sample
     /// cap without ever over-drawing.
-    private func barWidth(total: CGFloat) -> CGFloat {
-        let count = max(samples.count, 60)
+    private static func barWidth(sampleCount: Int, total: CGFloat) -> CGFloat {
+        let count = max(sampleCount, 60)
         return max(1, (total - CGFloat(count)) / CGFloat(count))
+    }
+}
+
+/// One bar of the drift sparkline. Extracted so the parent expression stays
+/// simple enough for the Swift type-checker.
+private struct DriftSparkBar: View {
+    let sample: Double
+    let scale: CGFloat
+    let halfHeight: CGFloat
+    let width: CGFloat
+    let overThreshold: Bool
+
+    var body: some View {
+        let magnitude = CGFloat(abs(sample)) * scale
+        let height = min(max(magnitude, sample == 0 ? 0.5 : 1.5), halfHeight)
+        let drop: CGFloat = sample >= 0 ? -magnitude / 2 : magnitude / 2
+        return Rectangle()
+            .fill(overThreshold
+                  ? DesignSystem.error.opacity(0.75)
+                  : DesignSystem.accent.opacity(0.55))
+            .frame(width: width, height: height)
+            .offset(y: drop)
     }
 }
