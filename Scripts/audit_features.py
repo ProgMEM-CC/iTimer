@@ -2,7 +2,9 @@
 """Audit the new HomeView additions: epoch constants, symbol refs, balance."""
 import datetime, pathlib, re, calendar
 
-ROOT = pathlib.Path("/home/z/my-project/iTimer")
+# Repo root = parent of this Scripts/ directory, wherever the checkout lives
+# (sandbox and CI runner both resolve correctly; no hardcoded machine paths).
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # 1. Verify every jump epoch against its documented UTC instant.
 expected = {
@@ -32,7 +34,7 @@ for title, (iso, _) in expected.items():
     print(f"      {title:45s} epoch={actual:>12}")
 
 # 2. Read the Swift source and check the constants match the computed epochs.
-src_path = ROOT / "Sources/UI/HomeView.swift"
+src_path = ROOT / "iTimer/Sources/UI/HomeView.swift"
 src = src_path.read_text()
 for title, actual in computed.items():
     m = re.search(re.escape(title) + r'", epoch: (-?[\d_]+)', src)
