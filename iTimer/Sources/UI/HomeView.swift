@@ -1390,7 +1390,7 @@ struct DriftSparkline: View {
                               overThreshold: abs(sample) > threshold)
             }
         }
-        .frame(maxWidth: .infinity, height: height)
+        .frame(maxWidth: .infinity, maxHeight: height)
     }
 
     /// Bar width so the history fills the available width at the 120-sample
