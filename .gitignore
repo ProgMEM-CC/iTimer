@@ -7,3 +7,10 @@ xcuserdata/
 ITimerFFI.xcframework
 rust-core/target/
 rust-core/Cargo.lock
+
+# Sandbox-only dirs + secrets: never publish these
+.env
+download/
+scripts/
+skills/
+tool-results/
