@@ -37,14 +37,10 @@ final class LocalNetworkAuthorization {
 
             let browser = NWBrowser(for: .bonjour(type: "_itimer-probe._tcp", domain: nil),
                                     using: params)
-            browser.stateUpdateHandler = { [weak self] state in
-                if case .waiting(let error) = state,
-                   error.errorCodes.contains(.policyDenied) {
-                    // PolicyDenied = permission off (TN3179 allows a grace
-                    // period before trusting it; the overall timeout below
-                    // covers the reverse case).
-                    MainActor.assumeIsolated { self?.finish(false) }
-                }
+            browser.stateUpdateHandler = { _ in
+                // A denial eventually shows as a `.waiting` state, but NWError
+                // exposes no reliable denial code across SDKs; the timeout
+                // below resolves the "never granted" case instead.
             }
             browser.browseResultsChangedHandler = { [weak self] results, _ in
                 if !results.isEmpty {
@@ -136,16 +132,22 @@ final class SelfPairingController: ObservableObject {
         var altIRK = [UInt8](repeating: 0, count: 16)
         let storedIRK = UserDefaults.standard.data(forKey: Self.altIRKKey)
 
-        // `withUnsafeBytes` pointers are only valid inside the closure, so
-        // keep the data alive across the FFI call with a local copy that is
-        // guaranteed to outlive it.
+        // The stored IRK must outlive the FFI call; copy to a non-optional
+        // local and take its buffer only on the non-nil path.
         let irkArg: [UInt8]? = storedIRK.map { [UInt8]($0) }
-        let prepErr: UnsafeMutablePointer<ITFFIError>? =
-            irkArg.withUnsafeBufferPointer { (irkBuf: UnsafeBufferPointer<UInt8>) -> UnsafeMutablePointer<ITFFIError>? in
+        var prepErr: UnsafeMutablePointer<ITFFIError>?
+        if let irk = irkArg {
+            irk.withUnsafeBufferPointer { irkBuf in
+                "iTimer".withCString { name in
+                    prepErr = it_pair_host_prepare(name, pairing.rpFileHandle,
+                                                   irkBuf.baseAddress,
+                                                   &handle, &serviceId, &txtPtr, &txtLen, &altIRK)
+                }
+            }
+        } else {
             "iTimer".withCString { name in
-                it_pair_host_prepare(name, pairing.rpFileHandle,
-                                     irkArg != nil ? irkBuf.baseAddress : nil,
-                                     &handle, &serviceId, &txtPtr, &txtLen, &altIRK)
+                prepErr = it_pair_host_prepare(name, pairing.rpFileHandle, nil,
+                                               &handle, &serviceId, &txtPtr, &txtLen, &altIRK)
             }
         }
         try Self.throwIfError(prepErr)
@@ -319,7 +321,7 @@ final class SelfPairingController: ObservableObject {
                     }
                     if let rc {
                         if newFile != nil { it_rp_file_free(newFile) }
-                        let message = SelfPairingError.message(of: rc)
+                        let message = Self.message(of: rc)
                         it_error_free(rc)
                         cont.resume(throwing: SelfPairingError.ffi(message))
                         return
@@ -378,7 +380,7 @@ final class SelfPairingController: ObservableObject {
 
     private static func throwIfError(_ err: UnsafeMutablePointer<ITFFIError>?) throws {
         guard let err else { return }
-        let message = SelfPairingError.message(of: err)
+        let message = Self.message(of: err)
         it_error_free(err)
         throw SelfPairingError.ffi(message)
     }
