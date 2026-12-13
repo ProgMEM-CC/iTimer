@@ -23,6 +23,12 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
+      - name: Run source test suites
+        # Behavioral mirrors of the Swift backoff / log-coalescing /
+        # deep-mode-pause logic plus structural checks — fail fast before
+        # the expensive Rust + Xcode build.
+        run: bash Scripts/run_tests.sh
+
       - name: Show SDK capability diagnostics
         # Print the NetworkExtension override points from the SDK's plain-text
         # Objective-C headers so any future API drift is visible in the log.

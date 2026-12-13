@@ -135,6 +135,22 @@ checks = [
     ("iTimer/Sources/UI/HomeView.swift", "technicalLine"),
     ("iTimer/Sources/Core/TimeManager.swift", "driftHistory"),
     ("iTimer/Sources/Core/SettingsStore.swift", "showTechnicalReadout"),
+    # Push failure storm: backoff, RSD retry + hint, log coalescing,
+    # deep-mode pause on manual sets, Test Push diagnostics, test scripts.
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "autoPushBackoffSeconds"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "rsdFailureHint"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "ConnectionReset"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "func testPush"),
+    ("iTimer/Sources/Core/SharedStore.swift", "bumpedRepeat"),
+    ("iTimer/Sources/Core/SharedStore.swift", "displayMessage"),
+    ("iTimer/Sources/Core/TimeManager.swift", "pauseDeepModeIfRunning"),
+    ("iTimer/Sources/Core/TimeManager.swift", "resumeDeepModeIfPaused"),
+    ("iTimer/Sources/Core/TimeManager.swift", "deepModePaused"),
+    ("iTimer/Sources/UI/HomeView.swift", "pauseDeepModeIfRunning"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Test Push"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Resume Chaos"),
+    ("Scripts/run_tests.sh", "test_backoff_and_coalescing"),
+    (".github/workflows/build-ipa.yml", "run_tests.sh"),
     # iOS 16 floor: no two-parameter onChange anywhere (that form is iOS 17+).
 ]
 for rel, needle in checks:

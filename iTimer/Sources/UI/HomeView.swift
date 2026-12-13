@@ -110,6 +110,7 @@ struct HomeView: View {
 
     private func jumpTo(_ target: JumpTarget) {
         time.setOverrideEnabled(true)
+        time.pauseDeepModeIfRunning(reason: "jump")
         time.setCustomTime(Date(timeIntervalSince1970: target.epoch))
         pushIfLockdown(reason: "jump")
         haptic(.medium)
@@ -117,9 +118,11 @@ struct HomeView: View {
 
     /// The dice: one random jump within ±diceMaxSeconds from the current
     /// reading. Size configurable in Settings (Home ▸ Fun & Games footer).
+    /// Manual intent — pauses the chaos engine first so the roll sticks.
     private func rollDice() {
         let max = TimeInterval(settings.diceMaxSeconds)
         time.setOverrideEnabled(true)
+        time.pauseDeepModeIfRunning(reason: "dice roll")
         time.shiftVirtualTime(by: Double.random(in: -max...max))
         pushIfLockdown(reason: "dice roll")
         haptic(.rigid)
@@ -210,6 +213,9 @@ struct HomeView: View {
                             }
                             if isRushing {
                                 StatusBadge(text: "Rush \(settings.rushSpeed.title)", kind: .warning)
+                            }
+                            if time.deepModePaused {
+                                StatusBadge(text: "Deep paused", kind: .neutral)
                             }
                         }
                         if settings.clockStyle == .bigDigits {
@@ -432,6 +438,7 @@ struct HomeView: View {
             // Apply button — commits the picked date/time and, in Lockdown
             // mode, pushes it to the device clock via lockdownd.
             Button {
+                time.pauseDeepModeIfRunning(reason: "apply")
                 time.setCustomTime(pickedDate)
                 if settings.engineMode == .lockdownPairing {
                     Task { await syncEngine.push(epoch: time.currentVirtualNow.timeIntervalSince1970,
@@ -457,11 +464,13 @@ struct HomeView: View {
 
     /// Live picker binding: every wheel tick / calendar tap re-anchors the
     /// virtual clock immediately, so the readouts follow in real time.
+    /// Manual intent — pauses the chaos engine so the picked time sticks.
     private var pickerDateBinding: Binding<Date> {
         Binding(get: { pickedDate },
                 set: { newDate in
                     pickedDate = newDate
                     guard time.overrideEnabled else { return }
+                    time.pauseDeepModeIfRunning(reason: "picker")
                     time.setCustomTime(newDate)
                 })
     }
@@ -1005,7 +1014,7 @@ struct SyncLogRow: View {
                 .font(.caption2)
                 .foregroundColor(iconColor)
                 .frame(width: 14)
-            Text(entry.message)
+            Text(entry.displayMessage)
                 .font(.caption)
                 .foregroundColor(.primary.opacity(0.8))
                 .lineLimit(2)
@@ -1155,7 +1164,7 @@ struct LogConsoleSheet: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         UIPasteboard.general.string = entries
-                            .map { "\(Self.timeFormatter.string(from: $0.date)) [\($0.channel)] \($0.outcome == .failure ? "✗" : $0.outcome == .success ? "✓" : "·") \($0.message)" }
+                            .map { "\(Self.timeFormatter.string(from: $0.date)) [\($0.channel)] \($0.outcome == .failure ? "✗" : $0.outcome == .success ? "✓" : "·") \($0.displayMessage)" }
                             .joined(separator: "\n")
                         copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }

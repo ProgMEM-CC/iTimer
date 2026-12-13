@@ -50,6 +50,9 @@ final class TimeManager: ObservableObject {
 
     /// Deep Mode: when ON the chaos engine keeps changing the virtual clock.
     @Published private(set) var deepModeEnabled: Bool
+    /// True when Deep Mode is enabled but its timer was paused because the
+    /// user set the clock manually; the UI offers a Resume button for this.
+    @Published private(set) var deepModePaused: Bool = false
 
     /// The custom time, live-advancing. Drives the Home readout.
     @Published private(set) var virtualNow: Date
@@ -336,10 +339,37 @@ final class TimeManager: ObservableObject {
     /// Quick-shift buttons: move the virtual clock by `delta` seconds from its
     /// current reading, or reset to the real current time.
     func shiftVirtualTime(by delta: TimeInterval) {
+        pauseDeepModeIfRunning(reason: "manual shift")
         setCustomTime(currentVirtualNow.addingTimeInterval(delta))
     }
 
+    /// The user is landing the clock on a specific moment by hand (picker
+    /// wheel, calendar, Apply, jump menu, dice, URL scheme set/offset). If
+    /// the chaos engine is running it would re-roll the freshly picked time
+    /// on its next tick — making manual sets look like they "didn't apply"
+    /// — so it is paused (kept enabled, timer stopped) and told to hold off
+    /// until the user explicitly resumes it.
+    func pauseDeepModeIfRunning(reason: String) {
+        guard deepModeEnabled, !freezeEnabled else { return }
+        guard deepTimer != nil else { return }
+        stopDeepTimer()
+        deepModePaused = true
+        SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                               message: "Deep Mode paused — \(reason) set the clock manually; resume it from Settings when you want the chaos back"))
+    }
+
+    /// Resumes a paused chaos engine (Settings button, itimer://deep?resume=1).
+    /// Turning Deep Mode off and on again also clears the pause.
+    func resumeDeepModeIfPaused() {
+        guard deepModeEnabled, deepModePaused, !freezeEnabled else { return }
+        deepModePaused = false
+        startDeepTimer()
+        SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                               message: "Deep Mode resumed — chaos engine re-rolled"))
+    }
+
     func resetToRealTime() {
+        pauseDeepModeIfRunning(reason: "reset")
         setCustomTime(Date())
         SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
                                                 message: "Custom time reset to current time"))
@@ -398,6 +428,7 @@ final class TimeManager: ObservableObject {
         guard deepModeEnabled != on else { return }
         deepModeEnabled = on
         SettingsStore.shared.deepModeEnabled = on
+        deepModePaused = false
         if on {
             if !overrideEnabled {
                 setOverrideEnabled(true)

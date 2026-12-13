@@ -119,9 +119,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Deep Mode")
                         .font(.headline)
-                    Text(time.deepModeEnabled
-                         ? "Chaos engine running — \(settings.deepPattern.title)"
-                         : "Keep changing the time to random values")
+                    Text(deepModeSubtitle)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
@@ -131,6 +129,17 @@ struct SettingsView: View {
             .tint(Color.purple)
             .disabled(!time.overrideEnabled)
             .opacity(time.overrideEnabled ? 1 : 0.55)
+
+            if time.deepModePaused {
+                // The chaos engine was paused by a manual clock set (picker,
+                // jump, dice) so the picked time sticks — one tap resumes it.
+                Button {
+                    time.resumeDeepModeIfPaused()
+                } label: {
+                    Label("Resume Chaos (paused by manual set)", systemImage: "play.circle")
+                        .foregroundColor(.primary)
+                }
+            }
 
             if time.deepModeEnabled {
                 Picker("Pattern", selection: $settings.deepPattern) {
@@ -174,6 +183,15 @@ struct SettingsView: View {
     private var deepModeBinding: Binding<Bool> {
         Binding(get: { time.deepModeEnabled },
                 set: { time.setDeepModeEnabled($0) })
+    }
+
+    private var deepModeSubtitle: String {
+        if time.deepModePaused {
+            return "Paused — a manual set landed the clock; resume to restart the chaos"
+        }
+        return time.deepModeEnabled
+            ? "Chaos engine running — \(settings.deepPattern.title)"
+            : "Keep changing the time to random values"
     }
 
     /// Pattern / interval changes restart the chaos timer live (without
@@ -313,51 +331,8 @@ struct SettingsView: View {
 
     private var importSection: some View {
         Section {
-            // Pairing file
-            Button {
-                importKind = .pairing
-                showingImporter = true
-            } label: {
-                Label("Import Pairing File", systemImage: "square.and.arrow.down")
-                    .foregroundColor(.primary)
-            }
-            Button {
-                showingPastePairing = true
-            } label: {
-                Label("Paste Pairing Text", systemImage: "doc.on.clipboard")
-                    .foregroundColor(.primary)
-            }
-
-            if let rec = pairing.record {
-                VStack(alignment: .leading, spacing: DesignSystem.grid8) {
-                    HStack {
-                        MicroLabel(text: "PAIRED DEVICE")
-                        Spacer()
-                        StatusBadge(text: "Imported", kind: .positive)
-                    }
-                    LabeledRow(label: "Name", value: rec.deviceName)
-                    LabeledRow(label: "UDID", value: Self.shortened(rec.udid))
-                    LabeledRow(label: "HostID", value: Self.shortened(rec.hostID))
-                    LabeledRow(label: "System BUID", value: Self.shortened(rec.systemBUID))
-                    HStack {
-                        Button("Replace") {
-                            importKind = .pairing
-                            showingImporter = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        Button(role: .destructive) { showingDeletePairingConfirm = true } label: {
-                            Text("Delete")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(.red)
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-
-            // Domain list
+            // Domain list only — pairing-file import lives in the Pairing
+            // File section, shown only when that method is selected.
             Button {
                 importKind = .domains
                 showingImporter = true
@@ -374,7 +349,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Imports")
         } footer: {
-            SectionFooter(text: "Pairing files from idevice_pair, idevicepair or pymobiledevice3 — import the file or paste its text. Domain lists: one domain per line (.txt / .list) or a JSON array.")
+            SectionFooter(text: "Domain lists: one domain per line (.txt / .list) or a JSON array. Pairing files import from the Pairing File section once that method is selected.")
         }
     }
 
@@ -500,89 +475,149 @@ struct SettingsView: View {
                 }
             }
 
-            Section {
-                // Tunnel preset picker.
-                Picker("Tunnel Preset", selection: $settings.tunnelPreset) {
-                    ForEach(TunnelPreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
+            // Pairing File section: import / paste / paired-device rows. Only
+            // shown when that method is selected — with Self Pair active the
+            // classic-file UI disappears entirely so each route shows only
+            // its own controls.
+            if settings.pairingMethod == .pairingFile {
+                Section {
+                    Button {
+                        importKind = .pairing
+                        showingImporter = true
+                    } label: {
+                        Label("Import Pairing File", systemImage: "square.and.arrow.down")
+                            .foregroundColor(.primary)
                     }
-                }
-                .tint(DesignSystem.accent)
+                    Button {
+                        showingPastePairing = true
+                    } label: {
+                        Label("Paste Pairing Text", systemImage: "doc.on.clipboard")
+                            .foregroundColor(.primary)
+                    }
 
-                if settings.tunnelPreset == .custom {
-                    TextField("IP address", text: $settings.customHost)
-                        .keyboardType(.decimalPad)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    TextField("Port", text: $settings.customPort)
-                        .keyboardType(.numberPad)
-                }
-
-                // Tunnel status with quick-launch.
-                HStack {
-                    Text("Tunnel status")
-                    Spacer()
-                    if tunnel.tunnelActive {
-                        StatusBadge(text: "Lockdown Tunnel Active", kind: .positive)
-                    } else if tunnel.anyTunnelActive {
-                        StatusBadge(text: "Tunnel (other subnet)", kind: .neutral)
+                    if let rec = pairing.record {
+                        VStack(alignment: .leading, spacing: DesignSystem.grid8) {
+                            HStack {
+                                MicroLabel(text: "PAIRED DEVICE")
+                                Spacer()
+                                StatusBadge(text: "Imported", kind: .positive)
+                            }
+                            LabeledRow(label: "Name", value: rec.deviceName)
+                            LabeledRow(label: "UDID", value: Self.shortened(rec.udid))
+                            LabeledRow(label: "HostID", value: Self.shortened(rec.hostID))
+                            LabeledRow(label: "System BUID", value: Self.shortened(rec.systemBUID))
+                            HStack {
+                                Button("Replace") {
+                                    importKind = .pairing
+                                    showingImporter = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button(role: .destructive) { showingDeletePairingConfirm = true } label: {
+                                    Text("Delete")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(.red)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else if PairingStore.shared.rpRecord != nil {
+                        // No classic record, but an RP-format file was
+                        // imported — that IS this method's credential on
+                        // iOS 26.4+/27 (the phone rejects classic records).
+                        HStack {
+                            MicroLabel(text: "RP-FORMAT RECORD")
+                            Spacer()
+                            StatusBadge(text: "Imported", kind: .positive)
+                        }
+                        Text("The imported file is RemotePairing-format, so its pushes travel the phone's RSD listener (no VPN tunnel needed).")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                     } else {
-                        StatusBadge(text: "Tunnel Not Detected", kind: .warning)
+                        Text("No pairing file imported yet — import one from idevice_pair, idevicepair or pymobiledevice3.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                     }
+                } header: {
+                    SectionHeader(title: "Pairing File (computer)")
+                } footer: {
+                    SectionFooter(text: "Classic lockdownd records (HostID / SystemBUID / certificates) or RP-format .mobiledevicepairing exports — the importer recognizes both. On iOS 26.4+ the phone rejects classic records, so use an RP-format file there.")
                 }
-                // Every discovered utun with address + MTU (sing-box / Clash
-                // TUN devices appear here with their configured MTU).
-                ForEach(tunnel.tunnelDetails) { info in
-                    LabeledRow(label: info.id,
-                               value: "\(info.address) · MTU \(info.mtu)\(info.isLockdown ? " · lockdown" : "")")
-                }
-                if !tunnel.tunnelActive {
-                    HStack(spacing: DesignSystem.grid8) {
-                        Button {
-                            Task { await TunnelController.open(.localDevVPN) }
-                        } label: {
-                            Label("LocalDevVPN", systemImage: "arrow.up.forward.app")
-                                .frame(maxWidth: .infinity)
+
+                Section {
+                    // Tunnel preset picker.
+                    Picker("Tunnel Preset", selection: $settings.tunnelPreset) {
+                        ForEach(TunnelPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button {
-                            Task { await TunnelController.open(.stosVPN) }
-                        } label: {
-                            Label("StosVPN", systemImage: "arrow.up.forward.app")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
-                    Text("Quick-launch opens the VPN app when it is installed.")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-
-                // Port mode (standard vs RemoteXPC/CoreDevice).
-                Picker("Service", selection: $settings.lockdownPortMode) {
-                    ForEach(LockdownPortMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .tint(DesignSystem.accent)
-
-                // Time zone push.
-                Toggle("Also set time zone", isOn: $settings.pushTimeZone)
                     .tint(DesignSystem.accent)
-                if settings.pushTimeZone {
-                    Picker("Time zone", selection: $settings.timeZoneID) {
-                        ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { id in
-                            Text(id).tag(id)
+
+                    if settings.tunnelPreset == .custom {
+                        TextField("IP address", text: $settings.customHost)
+                            .keyboardType(.decimalPad)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        TextField("Port", text: $settings.customPort)
+                            .keyboardType(.numberPad)
+                    }
+
+                    // Tunnel status with quick-launch.
+                    HStack {
+                        Text("Tunnel status")
+                        Spacer()
+                        if tunnel.tunnelActive {
+                            StatusBadge(text: "Lockdown Tunnel Active", kind: .positive)
+                        } else if tunnel.anyTunnelActive {
+                            StatusBadge(text: "Tunnel (other subnet)", kind: .neutral)
+                        } else {
+                            StatusBadge(text: "Tunnel Not Detected", kind: .warning)
                         }
                     }
+                    // Every discovered utun with address + MTU (sing-box / Clash
+                    // TUN devices appear here with their configured MTU).
+                    ForEach(tunnel.tunnelDetails) { info in
+                        LabeledRow(label: info.id,
+                                   value: "\(info.address) · MTU \(info.mtu)\(info.isLockdown ? " · lockdown" : "")")
+                    }
+                    if !tunnel.tunnelActive {
+                        HStack(spacing: DesignSystem.grid8) {
+                            Button {
+                                Task { await TunnelController.open(.localDevVPN) }
+                            } label: {
+                                Label("LocalDevVPN", systemImage: "arrow.up.forward.app")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button {
+                                Task { await TunnelController.open(.stosVPN) }
+                            } label: {
+                                Label("StosVPN", systemImage: "arrow.up.forward.app")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        Text("Quick-launch opens the VPN app when it is installed.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+
+                    // Port mode (standard vs RemoteXPC/CoreDevice).
+                    Picker("Service", selection: $settings.lockdownPortMode) {
+                        ForEach(LockdownPortMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .tint(DesignSystem.accent)
+                } header: {
+                    SectionHeader(title: "Lockdown Clock Push")
+                } footer: {
+                    SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
                 }
-            } header: {
-                SectionHeader(title: "Lockdown Clock Push")
-            } footer: {
-                SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
             }
 
             Section {
@@ -597,6 +632,20 @@ struct SettingsView: View {
                             .monospacedDigit()
                     }
                 }
+
+                // Time zone push — applies to BOTH routes (classic lockdownd
+                // SetValue TimeZone and the RSD tunnel flight), so it lives
+                // here rather than under either route's section.
+                Toggle("Also set time zone", isOn: $settings.pushTimeZone)
+                    .tint(DesignSystem.accent)
+                if settings.pushTimeZone {
+                    Picker("Time zone", selection: $settings.timeZoneID) {
+                        ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { id in
+                            Text(id).tag(id)
+                        }
+                    }
+                }
+
                 Button {
                     Task { await syncEngine.syncNow() }
                 } label: {
@@ -606,6 +655,32 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(syncEngine.isSyncing || !hasAnyPairing)
+
+                // Diagnostic flight: one real push whose result (with an
+                // actionable hint on failure) shows right below.
+                Button {
+                    Task { await syncEngine.testPush() }
+                } label: {
+                    Label("Test Push (show exact error)", systemImage: "stethoscope")
+                }
+                .disabled(syncEngine.isSyncing || !hasAnyPairing)
+
+                if let result = syncEngine.lastResult {
+                    Text(result.message)
+                        .font(.footnote)
+                        .foregroundColor(result.success ? Color.secondary : DesignSystem.error)
+                }
+                if syncEngine.consecutivePushFailures > 0 {
+                    HStack {
+                        Text("Auto-sync backoff")
+                        Spacer()
+                        StatusBadge(text: "\(syncEngine.consecutivePushFailures) failed · retrying in \(Int(syncEngine.nextBackoffRemaining())) s",
+                                    kind: .negative)
+                    }
+                    Text("Automatic pushes pause briefly after failures so the log stays readable. Manual pushes (Sync Clock Now, Test Push, Apply) always run immediately.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
                 LabeledRow(label: "Active route", value: activeRouteLabel)
             } header: {
                 SectionHeader(title: "Auto-Sync on Drift")
@@ -1060,6 +1135,7 @@ struct SettingsView: View {
     itimer://deep          (on)
     itimer://deep?off=1    (off)
     itimer://deep?step=1   (one roll now)
+    itimer://deep?resume=1 (resume after manual set)
     itimer://freeze        (on)
     itimer://freeze?off=1  (off)
     itimer://sync

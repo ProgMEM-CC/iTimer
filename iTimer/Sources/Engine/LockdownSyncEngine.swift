@@ -29,6 +29,55 @@ final class LockdownSyncEngine: ObservableObject {
     private var pollTimer: DispatchSourceTimer?
     private var wasConfigured = false
 
+    // MARK: Failure backoff
+    //
+    // When a push fails — RSD connection reset, tunnel down, lockdownd
+    // refusing — hammering the endpoint once per second only floods the log
+    // and burns the battery. Consecutive failures push automatic (drift and
+    // queued) pushes onto an exponential schedule: 2, 4, 8 … capped at 60 s.
+    // Manual pushes (Sync Clock Now, Test Push, picker applies) always run
+    // immediately, and a manual success clears the backoff entirely.
+
+    @Published private(set) var consecutivePushFailures = 0
+    @Published private(set) var lastFailureAt: Date?
+    @Published private(set) var lastFailureMessage: String?
+
+    /// Automatic pushes wait this long after the last failure (0 = now):
+    /// 2, 4, 8, 16 … capped at 60 s.
+    private var autoPushBackoffSeconds: TimeInterval {
+        guard consecutivePushFailures > 0 else { return 0 }
+        let cap: TimeInterval = 60
+        return min(TimeInterval(2 << min(consecutivePushFailures - 1, 5)), cap)
+    }
+
+    /// Whether an automatic push may run right now.
+    private var backoffActive: Bool {
+        guard let last = lastFailureAt else { return false }
+        return Date().timeIntervalSince(last) < autoPushBackoffSeconds
+    }
+
+    /// Seconds until automatic pushes resume (0 = now). For the status row.
+    func nextBackoffRemaining() -> TimeInterval {
+        guard let last = lastFailureAt else { return 0 }
+        return max(0, autoPushBackoffSeconds - Date().timeIntervalSince(last))
+    }
+
+    private func recordPushFailure(_ message: String) {
+        consecutivePushFailures += 1
+        lastFailureAt = Date()
+        lastFailureMessage = message
+    }
+
+    private func recordPushSuccess() {
+        if consecutivePushFailures > 0 {
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .info,
+                                            message: "Pushes healthy again after \(consecutivePushFailures) failure(s) — backoff cleared"))
+        }
+        consecutivePushFailures = 0
+        lastFailureAt = nil
+        lastFailureMessage = nil
+    }
+
     private init() {
         // Observe drift events from TimeManager.
         startPolling()
@@ -42,19 +91,30 @@ final class LockdownSyncEngine: ObservableObject {
 
     nonisolated func handleDriftEvent(drift: Double) {
         Task { @MainActor in
-            self.enqueuePush(reason: "drift \(String(format: "%+.2f", drift)) s", epoch: nil)
+            self.enqueuePush(reason: "drift \(String(format: "%+.2f", drift)) s",
+                             epoch: nil, drift: true)
         }
     }
 
     // MARK: Public entry points
 
-    /// Manual “Sync Clock Now”.
+    /// Manual “Sync Clock Now”. Bypasses the failure backoff — the user
+    /// explicitly asked for a push right now.
     func syncNow() async {
         await enqueuePush(reason: "manual", epoch: nil).value
     }
 
+    /// Diagnostic flight for the Test Push button: runs one real push but
+    /// writes nothing to the sync log — the result (with the actionable
+    /// hint on failure) lands in `lastResult`, which the UI shows right
+    /// under the button.
+    func testPush() async {
+        _ = await enqueuePush(reason: "test push", epoch: nil, silent: true).value
+    }
+
     /// Push a specific epoch (used by quick-shift buttons when the engine is
-    /// in lockdown mode so the device clock follows immediately).
+    /// in lockdown mode so the device clock follows immediately). Manual
+    /// intent — bypasses the backoff.
     func push(epoch: Double, reason: String) async {
         await enqueuePush(reason: reason, epoch: epoch).value
     }
@@ -69,33 +129,51 @@ final class LockdownSyncEngine: ObservableObject {
 
     // MARK: Internals
 
-    private func enqueuePush(reason: String, epoch: Double?) -> Task<Void, Never> {
+    /// One push flight. `drift` pushes are automatic (subject to failure
+    /// backoff); everything else — manual, picker apply, quick shift, test —
+    /// runs immediately regardless of the backoff.
+    private func enqueuePush(reason: String, epoch: Double?, drift: Bool = false,
+                             silent: Bool = false) -> Task<Bool, Never> {
+        if drift && backoffActive {
+            // Backed off after failures — drop this automatic push instead of
+            // spamming the endpoint; the next drift tick retries when the
+            // window reopens.
+            return Task { false }
+        }
         if inFlight {
-            // Coalesce: queue one follow-up push.
-            pendingDrift = epoch ?? TimeManager.shared.currentVirtualNow.timeIntervalSince1970
-            return Task { }
+            if drift {
+                // Coalesce: queue one follow-up push.
+                pendingDrift = epoch ?? TimeManager.shared.currentVirtualNow.timeIntervalSince1970
+            }
+            return Task { false }
         }
         inFlight = true
         isSyncing = true
         return Task { [weak self] in
-            guard let self else { return }
-            await self.performPush(reason: reason, explicitEpoch: epoch)
+            guard let self else { return false }
+            let ok = await self.performPush(reason: reason, explicitEpoch: epoch, silent: silent)
             // Drain any push queued while the flight was running.
             while let pending = self.pendingDrift {
                 self.pendingDrift = nil
-                await self.performPush(reason: "queued drift", explicitEpoch: pending)
+                if !self.backoffActive {
+                    _ = await self.performPush(reason: "queued drift",
+                                               explicitEpoch: pending, silent: silent)
+                }
             }
             self.inFlight = false
             self.isSyncing = false
+            return ok
         }
     }
 
-    private func performPush(reason: String, explicitEpoch: Double?) async {
+    @discardableResult
+    private func performPush(reason: String, explicitEpoch: Double?, silent: Bool = false) async -> Bool {
         let settings = SettingsStore.shared
 
         // Guard: engine must be in lockdown mode for lockdownd pushes.
-        guard settings.engineMode == .lockdownPairing else { return }
+        guard settings.engineMode == .lockdownPairing else { return false }
 
+        var ok = false
         // Route 1: Self Pair (iOS 27 RemotePairing). Only taken when the user
         // explicitly chose it in Settings AND an RP record exists; on iOS 27
         // the pairing-file route below stays fully usable as well.
@@ -103,49 +181,61 @@ final class LockdownSyncEngine: ObservableObject {
             guard PairingStore.shared.rpRecord != nil else {
                 SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
                                                 message: "Sync skipped — Pairing Method is Self Pair but this iPhone is not self-paired yet"))
-                return
+                return false
             }
-            await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch)
-            return
-        }
-
-        // Route 2: Pairing File — classic lockdownd over the VPN tunnel.
-        // Works on every iOS; on 27 the file must be RP-format (the phone
-        // hangs up on classic lockdown records since 26.4), which the
-        // importer stores as the RP record — that case falls through to the
-        // RSD push below, so the Pairing File method works on 27 too.
-        if let record = PairingStore.shared.record {
-            await pushClassic(record: record, reason: reason, explicitEpoch: explicitEpoch)
-            return
-        }
-        if PairingStore.shared.rpRecord != nil {
+            ok = await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch, silent: silent)
+        } else if let record = PairingStore.shared.record {
+            // Route 2: Pairing File — classic lockdownd over the VPN tunnel.
+            ok = await pushClassic(record: record, reason: reason,
+                                   explicitEpoch: explicitEpoch, silent: silent)
+        } else if PairingStore.shared.rpRecord != nil {
             // No classic record, but an imported RP pairing file exists —
             // it can only push over the RSD route.
-            await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch)
-            return
+            ok = await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch, silent: silent)
+        } else {
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                            message: "Sync skipped — no pairing file imported"))
+            return false
         }
-        SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                        message: "Sync skipped — no pairing file imported"))
+
+        if ok {
+            recordPushSuccess()
+        } else {
+            recordPushFailure(lastResult?.message ?? "push failed")
+        }
+        return ok
     }
 
     /// The classic Route 2 body: lockdownd SetValue over StosVPN /
     /// LocalDevVPN with the imported computer pairing record.
-    private func pushClassic(record: PairingRecord, reason: String, explicitEpoch: Double?) async {
+    @discardableResult
+    private func pushClassic(record: PairingRecord, reason: String,
+                             explicitEpoch: Double?, silent: Bool = false) async -> Bool {
         let settings = SettingsStore.shared
         let timeManager = TimeManager.shared
 
         let tunnel = TunnelMonitor.shared
         if !tunnel.tunnelActive && settings.tunnelPreset != .loopback {
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "Sync skipped — tunnel not detected (utun / 10.7.0.x)"))
-            return
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: "Tunnel not detected (utun / 10.7.0.x) — connect StosVPN or LocalDevVPN first",
+                                       duration: 0)
+            if !silent {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: "Sync skipped — tunnel not detected (utun / 10.7.0.x)"))
+            }
+            return false
         }
 
         guard let identity = PairingStore.identity(hostCertificatePEM: record.hostCertificatePEM,
                                                    hostPrivateKeyPEM: record.hostPrivateKeyPEM) else {
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "Sync skipped — host identity in pairing file unreadable"))
-            return
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: "Host identity in the pairing file is unreadable — re-export the record",
+                                       duration: 0)
+            if !silent {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: "Sync skipped — host identity in pairing file unreadable"))
+            }
+            return false
         }
 
         let endpoint = settings.effectiveTunnelEndpoint
@@ -172,12 +262,14 @@ final class LockdownSyncEngine: ObservableObject {
                                        duration: result.duration)
             SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
                                             message: "Pushed \(Self.epochString(epoch)) to lockdownd via \(result.host):\(result.port) (\(reason), \(String(format: "%.2f", result.duration)) s)"))
+            return true
         } catch {
             lastResult = ResultSummary(date: Date(), success: false,
                                        message: error.localizedDescription,
                                        duration: 0)
             SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
                                             message: "\(reason): \(error.localizedDescription)"))
+            return false
         }
     }
 
@@ -185,48 +277,96 @@ final class LockdownSyncEngine: ObservableObject {
     /// listener (49152 unless the phone moved it), pair-verified with the
     /// self-pairing record, carrying the same SetValue as the classic
     /// client. Blocking FFI call — runs detached.
-    private func pushOverRSD(reason: String, explicitEpoch: Double?) async {
+    ///
+    /// A connection reset (the listener tearing the socket down mid-pair-
+    /// verify, e.g. right after pairing or when the phone rotates its
+    /// listener state) is retried exactly once on a fresh connection before
+    /// being reported — a single RST was the most common transient in the
+    /// failure storm, and a fresh dial usually clears it.
+    @discardableResult
+    private func pushOverRSD(reason: String, explicitEpoch: Double?,
+                             silent: Bool = false) async -> Bool {
         let settings = SettingsStore.shared
         let epoch = explicitEpoch ?? TimeManager.shared.currentVirtualNow.timeIntervalSince1970
         guard let file = PairingStore.shared.rpFileHandle else {
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "Sync skipped — self-pairing record unreadable"))
-            return
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: "Self-pairing record unreadable — pair again or re-import the file",
+                                       duration: 0)
+            if !silent {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: "Sync skipped — self-pairing record unreadable"))
+            }
+            return false
         }
         defer { it_rp_file_free(file) }
 
         let host = settings.rsEndpointHost
         let port = settings.rsEndpointPort
         let tz: String? = settings.pushTimeZone ? settings.timeZoneID : nil
-        let started = Date()
 
-        let err: UnsafeMutablePointer<ITFFIError>? = await Task.detached(priority: .userInitiated) {
-            host.withCString { hostC in
-                if let tz {
-                    tz.withCString { tzC in
-                        it_push_time(hostC, port, file, epoch, tzC)
+        func flight() async -> (message: String?, duration: TimeInterval) {
+            let started = Date()
+            let err: UnsafeMutablePointer<ITFFIError>? = await Task.detached(priority: .userInitiated) {
+                host.withCString { hostC in
+                    if let tz {
+                        tz.withCString { tzC in
+                            it_push_time(hostC, port, file, epoch, tzC)
+                        }
+                    } else {
+                        it_push_time(hostC, port, file, epoch, nil)
                     }
-                } else {
-                    it_push_time(hostC, port, file, epoch, nil)
                 }
+            }.value
+            let duration = Date().timeIntervalSince(started)
+            if let err {
+                let message = err.pointee.message.map { String(cString: $0) } ?? "code \(err.pointee.code)"
+                it_error_free(err)
+                return (message, duration)
             }
-        }.value
-
-        let duration = Date().timeIntervalSince(started)
-        if let err {
-            let message = err.pointee.message.map { String(cString: $0) } ?? "code \(err.pointee.code)"
-            it_error_free(err)
-            lastResult = ResultSummary(date: Date(), success: false,
-                                       message: message, duration: duration)
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "\(reason): RSD push failed — \(message)"))
-        } else {
-            lastResult = ResultSummary(date: Date(), success: true,
-                                       message: "RSD tunnel SetValue OK",
-                                       duration: duration)
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
-                                            message: "Pushed \(Self.epochString(epoch)) over the RSD tunnel (\(reason), \(String(format: "%.2f", duration)) s)"))
+            return (nil, duration)
         }
+
+        var attempt = await flight()
+        if attempt.message?.contains("ConnectionReset") == true {
+            // One fresh-connection retry for resets — the listener drops the
+            // first probe often enough that an immediate redial is worth it.
+            attempt = await flight()
+        }
+
+        if let message = attempt.message {
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: Self.rsdFailureHint(message, host: host, port: port),
+                                       duration: attempt.duration)
+            let logged = "\(reason): RSD push failed — \(message)"
+            if !silent {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: logged))
+            }
+            return false
+        }
+        lastResult = ResultSummary(date: Date(), success: true,
+                                   message: "RSD tunnel SetValue OK",
+                                   duration: attempt.duration)
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
+                                        message: "Pushed \(Self.epochString(epoch)) over the RSD tunnel (\(reason), \(String(format: "%.2f", attempt.duration)) s)"))
+        return true
+    }
+
+    /// Turns a raw RSD error into a diagnosis the user can act on. The
+    /// "Connection reset by peer" storm read as an opaque socket error;
+    /// this says what to actually check.
+    nonisolated private static func rsdFailureHint(_ message: String,
+                                                   host: String,
+                                                   port: UInt16) -> String {
+        if message.contains("ConnectionReset") || message.contains("Connection reset") {
+            return "RSD connection reset — the phone refused the pair-verify. "
+                + "Re-pair (Settings › Pair This iPhone), confirm the RSD port "
+                + "(\(port)) matches the phone's listener, and keep Wi-Fi on."
+        }
+        if message.contains("connect") {
+            return "RSD listener unreachable at \(host):\(port) — check the endpoint below."
+        }
+        return "RSD push failed — \(message)"
     }
 
     nonisolated private static func epochString(_ epoch: Double) -> String {
@@ -256,9 +396,11 @@ final class LockdownSyncEngine: ObservableObject {
                 if abs(drift) > settings.driftThreshold {
                     // In freeze mode the frozen epoch is pushed again and again,
                     // holding the device clock pinned at the set date; otherwise
-                    // this is the ordinary drift correction.
-                    await self.push(epoch: tm.currentVirtualNow.timeIntervalSince1970,
-                                    reason: tm.isFrozen ? "freeze hold" : "drift")
+                    // this is the ordinary drift correction. Automatic intent:
+                    // subject to the failure backoff.
+                    _ = await self.enqueuePush(reason: tm.isFrozen ? "freeze hold" : "drift",
+                                              epoch: tm.currentVirtualNow.timeIntervalSince1970,
+                                              drift: true)
                 }
               }
         }

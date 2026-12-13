@@ -123,6 +123,7 @@ struct ContentView: View {
 ///     itimer://deep?on=1  /  itimer://deep  enable Deep Mode
 ///     itimer://deep?off=1                   disable Deep Mode
 ///     itimer://deep?step=1                  run one chaos step now
+///     itimer://deep?resume=1                resume after a manual set paused it
 ///     itimer://speed?rate=2                 Time Rush at 2× (−60…60)
 ///     itimer://speed?preset=turbo           named speed preset
 ///     itimer://speed?off=1                  Time Rush off
@@ -154,11 +155,13 @@ enum DeepLinkRouter {
         case "set":
             if let epoch = value("epoch").flatMap(Double.init) {
                 time.setOverrideEnabled(true)
+                time.pauseDeepModeIfRunning(reason: "deep link set")
                 time.setCustomTime(Date(timeIntervalSince1970: epoch))
                 log("Deep link: set clock to epoch \(epoch)")
             } else if let iso = value("date"),
                       let date = ISO8601DateFormatter().date(from: iso) {
                 time.setOverrideEnabled(true)
+                time.pauseDeepModeIfRunning(reason: "deep link set")
                 time.setCustomTime(date)
                 log("Deep link: set clock to \(iso)")
             } else {
@@ -171,12 +174,14 @@ enum DeepLinkRouter {
                 return
             }
             time.setOverrideEnabled(true)
+            time.pauseDeepModeIfRunning(reason: "deep link offset")
             time.shiftVirtualTime(by: seconds)
             log("Deep link: shifted \(seconds) s")
 
         case "random":
             let max = value("max").flatMap(Double.init) ?? 86_400
             time.setOverrideEnabled(true)
+            time.pauseDeepModeIfRunning(reason: "deep link random")
             let roll = Double.random(in: -max...max)
             time.shiftVirtualTime(by: roll)
             log("Deep link: random jump \(String(format: "%.0f", roll)) s")
@@ -186,6 +191,10 @@ enum DeepLinkRouter {
                 time.setDeepModeEnabled(false)
             } else if value("step") == "1" {
                 time.deepStepNow()
+            } else if value("resume") == "1" {
+                // Resume after a manual set paused the chaos engine.
+                time.resumeDeepModeIfPaused()
+                log("Deep link: Deep Mode resumed")
             } else {
                 time.setDeepModeEnabled(true)
             }

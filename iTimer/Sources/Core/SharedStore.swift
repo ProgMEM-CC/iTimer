@@ -91,6 +91,22 @@ enum SharedStore {
 
     static func appendSyncLog(_ entry: SyncLogEntry) {
         var items = loadSyncLog()
+        // Coalesce repeats: an identical message+outcome+channel logged
+        // back-to-back (the drift failure storm, repeated resets) bumps a
+        // repeat count instead of consuming a slot — the log stays readable
+        // and the storm's size stays visible as "×N".
+        if let first = items.first,
+           first.channel == entry.channel,
+           first.outcome == entry.outcome,
+           first.message == entry.message {
+            items[0] = first.bumpedRepeat()
+            if items.count > logCap { items.removeLast(items.count - logCap) }
+            if let data = try? JSONEncoder().encode(items) {
+                defaults.set(data, forKey: Key.syncLogJSON)
+            }
+            NotificationCenter.default.post(name: .syncLogDidChange, object: nil)
+            return
+        }
         items.insert(entry, at: 0)
         if items.count > logCap { items.removeLast(items.count - logCap) }
         if let data = try? JSONEncoder().encode(items) {
@@ -126,4 +142,20 @@ struct SyncLogEntry: Codable, Identifiable, Equatable {
     var channel: Channel
     var outcome: Outcome
     var message: String
+    /// How many times this entry repeated back-to-back (1 = seen once).
+    /// Identical consecutive entries bump this instead of adding a row.
+    var repeatCount: Int = 1
+
+    /// Same content, one more repeat, fresh timestamp.
+    func bumpedRepeat() -> SyncLogEntry {
+        var copy = self
+        copy.repeatCount += 1
+        copy.date = Date()
+        return copy
+    }
+
+    /// "message" or "message ×N" for the log list.
+    var displayMessage: String {
+        repeatCount > 1 ? "\(message) ×\(repeatCount)" : message
+    }
 }
