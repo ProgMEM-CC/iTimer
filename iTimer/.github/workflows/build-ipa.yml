@@ -1,0 +1,59 @@
+name: "Build iTimer unsigned IPA"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: "Build & package the merged unsigned IPA"
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Set up Rust toolchain
+        # rust-core (iOS 27 self-pairing + RSD tunnel FFI) builds before
+        # xcodegen so ITimerFFI.xcframework exists when the project links it.
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Show SDK capability diagnostics
+        # Print the NetworkExtension override points from the SDK's plain-text
+        # Objective-C headers so any future API drift is visible in the log.
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          SDK_DIR="$(xcrun --sdk iphoneos --show-sdk-path)"
+          HDR="$SDK_DIR/System/Library/Frameworks/NetworkExtension.framework/Headers"
+          grep -n "startTunnel\|tunnelRemoteAddress\|IPv4Settings" "$HDR/NEPacketTunnelProvider.h" "$HDR/NEPacketTunnelNetworkSettings.h" | head -20 || true
+
+      - name: Build the unsigned IPA and the source archive
+        # Scripts/build.sh generates iTimer.xcodeproj with xcodegen, ensures
+        # the AppIcon PNG exists (pure-stdlib generator), builds the single
+        # iTimer scheme (app + embedded PacketTunnel extension) with code
+        # signing fully disabled, packages the merged Payload/ IPA and zips
+        # the source tree.
+        run: bash Scripts/build.sh all
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          cp out/iTimer-unsigned.ipa artifacts/
+          cp out/iTimer-src.zip artifacts/
+          ls -lh artifacts
+
+      - name: Upload the unsigned IPA as an actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iTimer-unsigned
+          path: |
+            artifacts/iTimer-unsigned.ipa
+            artifacts/iTimer-src.zip
+          if-no-files-found: error
+          retention-days: 90

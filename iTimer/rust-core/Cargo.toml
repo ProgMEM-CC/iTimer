@@ -1,0 +1,28 @@
+[package]
+name = "itimer_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C FFI shim over the idevice crate for iTimer: iOS 27 self-pairing (RemotePairing host) and clock pushes over the RSD TLS-PSK tunnel"
+
+[lib]
+name = "itimer_ffi"
+crate-type = ["staticlib"]
+
+[dependencies]
+# Pinned rev so the RPPairing host (pairable_host_prepare/accept_fd shape),
+# the OPACK back-reference fix and the native TLS-PSK tunnel all match the
+# implementation SideInstaller ships against.
+idevice = { git = "https://github.com/jkcoxson/idevice.git", rev = "49e95846aede47a819177fcd51fcfbf92f1087a1", default-features = false, features = [
+  "ring",            # pure-Rust-friendly crypto backend; avoids aws-lc's C build on iOS
+  "remote_pairing",  # PairableHost + RemotePairingClient + RpPairingFile
+  "tunnel_tcp_stack",# in-process software TCP stack (Adapter) for the RSD tunnel
+  "rsd",             # RemoteServiceDiscovery handshake + com.apple.mobile.lockdown.remote.trusted
+] }
+
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
+libc = "0.2"
+plist = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

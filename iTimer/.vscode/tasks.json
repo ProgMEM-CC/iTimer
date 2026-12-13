@@ -1,0 +1,56 @@
+{
+  // Tasks see: https://code.visualstudio.com/docs/editor/tasks
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "sweetpad: generate Xcode project (xcodegen)",
+      "type": "shell",
+      "command": "xcodegen",
+      "args": ["--spec", "project.yml"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: build iTimer (Release, unsigned)",
+      "type": "shell",
+      "command": "sweetpad",
+      "args": [
+        "build",
+        "--scheme", "iTimer",
+        "--configuration", "Release",
+        "--"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "dependsOn": ["sweetpad: generate Xcode project (xcodegen)"],
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: package unsigned IPA + source zip",
+      "type": "shell",
+      "command": "bash",
+      "args": ["Scripts/build.sh", "all"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": ["sweetpad: build iTimer (Release, unsigned)"],
+      "problemMatcher": []
+    },
+    {
+      "label": "sweetpad: run on simulator (iTimer)",
+      "type": "shell",
+      "command": "sweetpad run --scheme iTimer --on booted",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}
