@@ -139,7 +139,7 @@ pub unsafe extern "C" fn it_rp_file_generate(
         Ok(h) => h.to_string(),
         Err(_) => return ffi_err(IdeviceError::FfiInvalidString),
     };
-    let file = RpPairingFile::generate(host);
+    let file = RpPairingFile::generate(&host);
     unsafe { *out = Box::into_raw(Box::new(ITRpPairingFile(file))) };
     null_mut()
 }
