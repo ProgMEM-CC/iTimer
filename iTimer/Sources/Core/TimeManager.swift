@@ -58,6 +58,12 @@ final class TimeManager: ObservableObject {
     /// Positive → the device clock is *ahead* of iTimer's custom time.
     @Published private(set) var systemDrift: Double = 0
 
+    /// Rolling drift history for the Home sparkline: one sample per second,
+    /// newest last, capped. Reset when the override is off (flat line noise
+    /// would only mislead).
+    @Published private(set) var driftHistory: [Double] = []
+    private static let driftHistoryCap = 120
+
     /// Set for one runloop turn whenever drift crossed the threshold.
     @Published private(set) var lastDriftEvent: DriftEvent?
 
@@ -532,11 +538,18 @@ final class TimeManager: ObservableObject {
         virtualNow = currentVirtualNow
         guard overrideEnabled else {
             systemDrift = 0
+            driftHistory.removeAll()
             return
         }
         let real = Date().timeIntervalSince1970
         let drift = virtualNow.timeIntervalSince1970 - real
         systemDrift = drift
+
+        // Rolling sparkline feed: newest last, oldest evicted at the cap.
+        driftHistory.append(drift)
+        if driftHistory.count > Self.driftHistoryCap {
+            driftHistory.removeFirst(driftHistory.count - Self.driftHistoryCap)
+        }
 
         let threshold = SettingsStore.shared.driftThreshold
         let autoSync = SettingsStore.shared.autoSyncOnDrift

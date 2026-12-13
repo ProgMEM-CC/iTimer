@@ -120,6 +120,22 @@ checks = [
     ("iTimer/Sources/UI/SettingsView.swift", "dangerZoneSection"),
     ("iTimer/Sources/Core/SettingsStore.swift", "resetAllSettings"),
     ("iTimer/Sources/Core/SettingsStore.swift", "use24Hour"),
+    # Pairing Method dropdown (Self Pair vs Pairing File) + iOS 27 gating.
+    ("iTimer/Sources/Core/SettingsStore.swift", "enum PairingMethod"),
+    ("iTimer/Sources/Core/SettingsStore.swift", "supportsSelfPairing"),
+    ("iTimer/Sources/Core/SettingsStore.swift", "pairingMethod"),
+    ("iTimer/Sources/UI/SettingsView.swift", "pairingMethodBinding"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Pairing Method"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "settings.pairingMethod == .selfPair"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "pushClassic"),
+    ("iTimer/Sources/Engine/SelfPairingController.swift", "beginBackgroundTask"),
+    ("iTimer/Sources/Engine/SelfPairingController.swift", "Developer Mode"),
+    ("iTimer/Sources/iTimerApp.swift", 'case "pair"'),
+    ("iTimer/Sources/UI/HomeView.swift", "DriftSparkline"),
+    ("iTimer/Sources/UI/HomeView.swift", "technicalLine"),
+    ("iTimer/Sources/Core/TimeManager.swift", "driftHistory"),
+    ("iTimer/Sources/Core/SettingsStore.swift", "showTechnicalReadout"),
+    # iOS 16 floor: no two-parameter onChange anywhere (that form is iOS 17+).
 ]
 for rel, needle in checks:
     p = ROOT / rel
@@ -141,6 +157,10 @@ stale = [
     ("iTimer/Sources/UI/SettingsView.swift", "iTimer-Full"),
     ("README.md", "iTimer-FreeSign-unsigned.ipa"),
     ("Config", "iTimer-Full.entitlements"),
+    # The self-pairing copy must point at Developer MODE, never the old
+    # "General ▸ Developer" screen, and the PIN sheet must not cancel.
+    ("iTimer/Sources/UI/SettingsView.swift", "General ▸ Developer"),
+    ("iTimer/Sources/Engine/SelfPairingController.swift", "Settings ▸ General ▸ Developer"),
 ]
 import os
 for rel, needle in stale:

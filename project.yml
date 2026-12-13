@@ -2,7 +2,10 @@ name: iTimer
 options:
   bundleIdPrefix: com.itimer
   deploymentTarget:
-    iOS: "18.0"
+    # iOS 16.0 floor: every API used is 16-available (NavigationStack,
+    # scrollContentBackground, presentationDetents, one-param onChange);
+    # the app keeps building and running on 16 through 27.
+    iOS: "16.0"
   createIntermediateGroups: true
   developmentLanguage: en
 settings:

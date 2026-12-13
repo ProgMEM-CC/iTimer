@@ -24,7 +24,9 @@ struct iTimerApp: App {
                 .environmentObject(ntpEngine)
                 .environmentObject(keepAlive)
         }
-        .onChange(of: scenePhase) { oldPhase, phase in
+        // Single-parameter onChange: the two-parameter form needs iOS 17,
+        // and this app supports iOS 16 through 27.
+        .onChange(of: scenePhase) { phase in
             handleScenePhase(phase)
         }
     }
@@ -129,6 +131,9 @@ struct ContentView: View {
 ///     itimer://schedule?add=…&date=…       schedule an event
 ///     itimer://schedule?clear=1 / ?list=1   clear / list events
 ///     itimer://alarm?style=haptic           drift alarm: off|haptic|sound
+///     itimer://pair                          self-pair (iOS 27)
+///     itimer://pair?method=self|file        switch Pairing Method
+///     itimer://pair?status=1                report method + records
 ///     itimer://sync                          trigger a lockdownd push
 ///     itimer://freeze?on=1  /  itimer://freeze?off=1
 ///     itimer://reset                        clock back to real time
@@ -287,6 +292,40 @@ enum DeepLinkRouter {
                 log("Deep link: drift alarm \(style.title)")
             } else {
                 log("Deep link: alarm needs ?style=off|haptic|sound", failure: true)
+            }
+
+        case "pair":
+            // itimer://pair                      start self-pairing (iOS 27)
+            // itimer://pair?method=self|file     switch the Pairing Method
+            // itimer://pair?status=1              report method + records
+            let s = SettingsStore.shared
+            if let method = value("method"), let m = PairingMethod(rawValue: method) {
+                guard m != .selfPair || SettingsStore.supportsSelfPairing else {
+                    log("Deep link: Self Pair needs iOS 27 (this device: \(SettingsStore.osVersionLabel))", failure: true)
+                    return
+                }
+                s.pairingMethod = m
+                log("Deep link: pairing method \(m.title)")
+                return
+            }
+            if value("status") == "1" {
+                let p = PairingStore.shared
+                log("Deep link pair: method \(s.pairingMethod.title) · file record \(p.record != nil) · self-pair record \(p.rpRecord != nil)")
+                return
+            }
+            guard SettingsStore.supportsSelfPairing else {
+                log("Deep link: self-pairing needs iOS 27 (this device: \(SettingsStore.osVersionLabel))", failure: true)
+                return
+            }
+            s.engineMode = .lockdownPairing
+            s.pairingMethod = .selfPair
+            Task { @MainActor in
+                do {
+                    _ = try await SelfPairingController.shared.startPairing()
+                    log("Deep link: self-pairing started — complete the PIN in Settings › Privacy & Security › Developer Mode")
+                } catch {
+                    log("Deep link: self-pairing failed — \(error.localizedDescription)", failure: true)
+                }
             }
 
         case "freeze":

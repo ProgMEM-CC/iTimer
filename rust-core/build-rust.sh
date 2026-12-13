@@ -6,7 +6,8 @@
 # simulator slice can be added later the same way).
 set -euo pipefail
 
-export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
+# Match the app target's floor (project.yml deploymentTarget 16.0).
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
 
 # Make ~/.cargo visible to non-login shells (CI runners).
 if ! command -v cargo >/dev/null 2>&1 && [ -f "$HOME/.cargo/env" ]; then

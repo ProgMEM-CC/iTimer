@@ -92,24 +92,47 @@ final class LockdownSyncEngine: ObservableObject {
 
     private func performPush(reason: String, explicitEpoch: Double?) async {
         let settings = SettingsStore.shared
-        let timeManager = TimeManager.shared
 
         // Guard: engine must be in lockdown mode for lockdownd pushes.
         guard settings.engineMode == .lockdownPairing else { return }
 
-        // Route 1: iOS 27 self-pairing record — push over the RSD TLS-PSK
-        // tunnel the phone itself serves. Needs no VPN and no classic pair
-        // record; the phone's remote-pairing listener does the verifying.
-        if PairingStore.shared.rpRecord != nil {
+        // Route 1: Self Pair (iOS 27 RemotePairing). Only taken when the user
+        // explicitly chose it in Settings AND an RP record exists; on iOS 27
+        // the pairing-file route below stays fully usable as well.
+        if settings.pairingMethod == .selfPair {
+            guard PairingStore.shared.rpRecord != nil else {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: "Sync skipped — Pairing Method is Self Pair but this iPhone is not self-paired yet"))
+                return
+            }
             await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch)
             return
         }
 
-        guard let record = PairingStore.shared.record else {
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "Sync skipped — no pairing file imported"))
+        // Route 2: Pairing File — classic lockdownd over the VPN tunnel.
+        // Works on every iOS; on 27 the file must be RP-format (the phone
+        // hangs up on classic lockdown records since 26.4), which the
+        // importer stores as the RP record — that case falls through to the
+        // RSD push below, so the Pairing File method works on 27 too.
+        if let record = PairingStore.shared.record {
+            await pushClassic(record: record, reason: reason, explicitEpoch: explicitEpoch)
             return
         }
+        if PairingStore.shared.rpRecord != nil {
+            // No classic record, but an imported RP pairing file exists —
+            // it can only push over the RSD route.
+            await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch)
+            return
+        }
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                        message: "Sync skipped — no pairing file imported"))
+    }
+
+    /// The classic Route 2 body: lockdownd SetValue over StosVPN /
+    /// LocalDevVPN with the imported computer pairing record.
+    private func pushClassic(record: PairingRecord, reason: String, explicitEpoch: Double?) async {
+        let settings = SettingsStore.shared
+        let timeManager = TimeManager.shared
 
         let tunnel = TunnelMonitor.shared
         if !tunnel.tunnelActive && settings.tunnelPreset != .loopback {
@@ -158,7 +181,7 @@ final class LockdownSyncEngine: ObservableObject {
         }
     }
 
-    /// Route 2 of the lockdown engine: the phone's own `remotepairingdeviced`
+    /// Route 1 of the lockdown engine: the phone's own `remotepairingdeviced`
     /// listener (49152 unless the phone moved it), pair-verified with the
     /// self-pairing record, carrying the same SetValue as the classic
     /// client. Blocking FFI call — runs detached.

@@ -2,6 +2,45 @@ import Foundation
 import Combine
 import SwiftUI
 
+/// Which lockdown route the sync engine takes. `pairingFile` is the classic
+/// computer-imported lockdownd record (works on every iOS, 16 through 27);
+/// `selfPair` is the iOS 27 RemotePairing route where the phone pairs with
+/// iTimer itself and pushes travel the phone's own RSD TLS-PSK tunnel.
+///
+/// The picker grays `selfPair` out below iOS 27 (the phone's remotepairing
+/// listener does not exist there), but `pairingFile` stays selectable on 27
+/// so users who already have a computer pairing record can keep using it.
+enum PairingMethod: String, Codable, CaseIterable, Identifiable {
+    case pairingFile = "file"
+    case selfPair    = "self"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pairingFile: return "Pairing File (computer)"
+        case .selfPair:    return "Self Pair (this iPhone)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .pairingFile:
+            return "lockdownd over the VPN tunnel with an imported pairing file — iOS 16-27"
+        case .selfPair:
+            return "iOS 27 RemotePairing — the phone pairs with iTimer; pushes go over its own RSD tunnel"
+        }
+    }
+
+    /// Minimum iOS that can run this route.
+    var requirediOS: Int {
+        switch self {
+        case .pairingFile: return 16
+        case .selfPair:    return 27
+        }
+    }
+}
+
 /// The three sync engines, exactly as offered in Settings ▸ Routing & Sync Engine.
 enum EngineMode: String, Codable, CaseIterable, Identifiable {
     case lockdownPairing = "lockdown"
@@ -12,7 +51,7 @@ enum EngineMode: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .lockdownPairing: return "Lockdown Pairing File"
+        case .lockdownPairing: return "Lockdown Clock Push"
         case .ntpServer:       return "NTP Server (Port 12300)"
         case .vpnInterceptor:  return "VPN Interceptor"
         }
@@ -409,6 +448,11 @@ final class SettingsStore: ObservableObject {
     @Published var engineMode: EngineMode {
         didSet { persist(engineMode.rawValue, "itimer.engineMode") }
     }
+    /// Which lockdown route pushes take: iOS 27 self-pairing (RSD) or the
+    /// classic pairing file over the tunnel. Selectable per user request.
+    @Published var pairingMethod: PairingMethod {
+        didSet { persist(pairingMethod.rawValue, "itimer.pairingMethod") }
+    }
     @Published var driftThreshold: Double {
         didSet { persist(driftThreshold, "itimer.driftThreshold") }
     }
@@ -516,6 +560,11 @@ final class SettingsStore: ObservableObject {
     @Published var showRealClock: Bool {
         didSet { persist(showRealClock, "itimer.showRealClock") }
     }
+    /// Technical readout under the hero clock: Unix epoch, hex epoch and
+    /// Julian Day Number of the virtual time — the nerd line.
+    @Published var showTechnicalReadout: Bool {
+        didSet { persist(showTechnicalReadout, "itimer.showTechnicalReadout") }
+    }
     /// App tint color, applied to every accent in both tabs.
     @Published var accentChoice: AccentChoice {
         didSet { persist(accentChoice.rawValue, "itimer.accentChoice") }
@@ -592,6 +641,11 @@ final class SettingsStore: ObservableObject {
     private init() {
         let d = SharedStore.defaults
         engineMode       = EngineMode(rawValue: d.string(forKey: "itimer.engineMode") ?? "") ?? .lockdownPairing
+        // Self-pairing needs iOS 27; fall back to the pairing-file route on
+        // older systems (also the default on 27 until the user self-pairs).
+        let storedMethod = PairingMethod(rawValue: d.string(forKey: "itimer.pairingMethod") ?? "") ?? .pairingFile
+        pairingMethod    = (storedMethod == .selfPair && !Self.supportsSelfPairing)
+            ? .pairingFile : storedMethod
         driftThreshold   = d.object(forKey: "itimer.driftThreshold") as? Double ?? 1.5
         autoSyncOnDrift  = d.object(forKey: "itimer.autoSyncOnDrift") as? Bool ?? true
         deepModeEnabled  = d.bool(forKey: "itimer.deepModeEnabled")    // OFF by default
@@ -619,6 +673,7 @@ final class SettingsStore: ObservableObject {
         clockStyle      = ClockDisplayStyle(rawValue: d.string(forKey: "itimer.clockStyle") ?? "") ?? .classic
         showSecondsBar  = (d.object(forKey: "itimer.showSecondsBar") as? Bool) ?? true
         showRealClock   = (d.object(forKey: "itimer.showRealClock") as? Bool) ?? true
+        showTechnicalReadout = (d.object(forKey: "itimer.showTechnicalReadout") as? Bool) ?? false
         accentChoice    = AccentChoice(rawValue: d.string(forKey: "itimer.accentChoice") ?? "") ?? .orange
         timeRushEnabled = d.bool(forKey: "itimer.timeRushEnabled")
         rushSpeed       = TimeRushSpeed(rawValue: d.double(forKey: "itimer.rushSpeed")) ?? .fast
@@ -648,6 +703,19 @@ final class SettingsStore: ObservableObject {
     }
 
     // MARK: Derived
+
+    /// Whether this device's iOS can run the self-pairing route (27+).
+    /// Computed once; every screen reads the same gate.
+    nonisolated static let supportsSelfPairing: Bool = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return v.majorVersion >= 27
+    }()
+
+    /// Label for About / diagnostics rows ("iOS 27.0").
+    nonisolated static var osVersionLabel: String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "iOS \(v.majorVersion).\(v.minorVersion)"
+    }
 
     /// The currently selected tunnel endpoint (MainActor: reads @Published state).
     var effectiveTunnelEndpoint: (host: String, port: UInt16) {
@@ -695,6 +763,7 @@ final class SettingsStore: ObservableObject {
     /// also stop engines.
     func resetAllSettings() {
         engineMode = .lockdownPairing
+        pairingMethod = .pairingFile
         driftThreshold = 1.5
         autoSyncOnDrift = true
         deepModeEnabled = false
@@ -721,6 +790,7 @@ final class SettingsStore: ObservableObject {
         clockStyle = .classic
         showSecondsBar = true
         showRealClock = true
+        showTechnicalReadout = false
         accentChoice = .orange
         timeRushEnabled = false
         rushSpeed = .fast

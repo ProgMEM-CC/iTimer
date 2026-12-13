@@ -29,7 +29,7 @@ final class LocalNetworkAuthorization {
             listener?.newConnectionHandler = { $0.cancel() }
             listener?.stateUpdateHandler = { [weak self] state in
                 if case .failed = state {
-                    MainActor.assumeIsolated { self?.finish(false) }
+                    Task { @MainActor in self?.finish(false) }
                 }
             }
             self.listener = listener
@@ -44,14 +44,14 @@ final class LocalNetworkAuthorization {
             }
             browser.browseResultsChangedHandler = { [weak self] results, _ in
                 if !results.isEmpty {
-                    MainActor.assumeIsolated { self?.finish(true) }
+                    Task { @MainActor in self?.finish(true) }
                 }
             }
             self.browser = browser
             browser.start(queue: .main)
 
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                MainActor.assumeIsolated { self?.finish(false) }
+                Task { @MainActor in self?.finish(false) }
             }
         }
     }
@@ -76,10 +76,16 @@ final class LocalNetworkAuthorization {
 /// 2. Swift publishes `_remotepairing-pairable-host._tcp` via NetService and
 ///    listens on an ephemeral BSD socket — the phone connects to us over
 ///    Wi-Fi, so no VPN/tunnel is involved at pairing time.
-/// 3. The user opens Settings ▸ General ▸ Developer on the phone and taps the
+/// 3. The user opens Settings ▸ Privacy & Security ▸ Developer Mode on the
+///    phone (NOT "General ▸ Developer"), scrolls to the bottom, and taps the
 ///    host named "iTimer"; the PIN we surface (in the sheet and as a
 ///    notification so it survives being backgrounded behind Settings) is
-///    entered there.
+///    entered there. The "Pair with…" entry only appears while iTimer keeps
+///    advertising, so the run must survive the app going to the background:
+///    a UIKit background task (`beginBackgroundTask`) holds the process alive
+///    for the whole flight (side-by-side with the optional audio/location
+///    keep-alive), and closing the PIN sheet does NOT cancel the run —
+///    SideInstaller's flow keeps pairing even with the app backgrounded.
 /// 4. The blocking SRP pair-setup runs on the accepted fd (detached); the
 ///    updated RP record is stored via `PairingStore.storeRPFile`, ready for
 ///    clock pushes over the RSD tunnel.
@@ -100,13 +106,14 @@ final class SelfPairingController: ObservableObject {
     private var listenerFD: Int32 = -1
     private var cancelled = false
     private static let altIRKKey = "selfPairingHostAltIRK"
+    /// UIKit background task keeping the advertisement + listener alive
+    /// while the user is inside system Settings. 0 = none active.
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     private init() {}
 
     /// Any operation in flight, which disables the Pair button.
     var isBusy: Bool { isRunning }
-
-    // MARK: Public API
 
     /// Starts a full self-pairing run; resolves with a result message for the
     /// import alert, or throws.
@@ -116,6 +123,15 @@ final class SelfPairingController: ObservableObject {
         cancelled = false
         pin = nil
         defer { endRun() }
+
+        // 0. Hold the process alive for the whole flight: the user must leave
+        //    iTimer to open system Settings, and the Bonjour advertisement +
+        //    TCP listener die with the process on suspension. The background
+        //    task buys the run the time it needs (30 s – 3 min depending on
+        //    system pressure; the optional silent-audio keep-alive extends it
+        //    when enabled).
+        beginBackgroundHold()
+        defer { endBackgroundHold() }
 
         // 1. Local Network permission — Bonjour and the inbound connection
         //    both need it.
@@ -171,7 +187,7 @@ final class SelfPairingController: ObservableObject {
         // 3. Listen + advertise.
         let port = try startListener()
         advertise(serviceID: serviceName, port: port, txt: txt)
-        statusText = "Advertising — open Settings ▸ General ▸ Developer"
+        statusText = "Advertising — open Settings ▸ Privacy & Security ▸ Developer Mode"
 
         // 4. Wait for the phone's connection (it dials us over Wi-Fi), then
         //    run the SRP pair-setup on its fd.
@@ -185,7 +201,8 @@ final class SelfPairingController: ObservableObject {
         return "Paired with \(deviceName). Clock pushes now go through the RSD tunnel — no computer pairing file needed."
     }
 
-    /// Stops an in-flight run (PIN sheet dismissed, app backgrounded, etc.).
+    /// Stops an in-flight run (explicit Cancel only — closing the PIN sheet
+    /// no longer cancels; see the class doc).
     func cancel() {
         guard isRunning else { return }
         cancelled = true
@@ -195,6 +212,37 @@ final class SelfPairingController: ObservableObject {
         }
         pin = nil
         statusText = "Cancelled"
+    }
+
+    // MARK: Background hold
+
+    /// Requests a UIKit background task so the run survives the app being
+    /// sent to the background while the user opens system Settings. Without
+    /// this, iOS suspends the app within seconds and the Bonjour host
+    /// disappears from Developer Mode — the "nothing shows up to pair with"
+    /// bug. Expiration is logged; the optional audio/location keep-alive can
+    /// extend the window.
+    private func beginBackgroundHold() {
+        guard backgroundTaskID == .invalid else { return }
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "self-pairing") { [weak self] in
+            Task { @MainActor in
+                self?.handleBackgroundExpiration()
+            }
+        }
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .info,
+                                        message: "Self-pairing background hold started — advertisement stays up while you open Settings"))
+    }
+
+    private func handleBackgroundExpiration() {
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .failure,
+                                        message: "Self-pairing background hold expired — iOS suspended the app. Re-open iTimer and tap Pair again."))
+        endBackgroundHold()
+    }
+
+    private func endBackgroundHold() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
     }
 
     // MARK: Errors
@@ -374,7 +422,7 @@ final class SelfPairingController: ObservableObject {
             guard granted else { return }
             let content = UNMutableNotificationContent()
             content.title = "iTimer pairing PIN"
-            content.body = "Enter \(pin) in Settings ▸ General ▸ Developer."
+            content.body = "Enter \(pin) in Settings › Privacy & Security › Developer Mode."
             content.sound = .default
             center.add(UNNotificationRequest(identifier: "selfpairing-pin",
                                              content: content, trigger: nil))

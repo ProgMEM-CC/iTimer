@@ -100,8 +100,9 @@ struct SettingsView: View {
             }
             .environmentObject(pairing)
         }
-        // iOS 27 self-pairing: PIN surface over Settings. Cancelling the
-        // sheet cancels the run (the PIN has nowhere else to be shown).
+        // iOS 27 self-pairing: PIN surface. Closing the sheet does NOT
+        // cancel the run — pairing keeps advertising in the background and
+        // the outcome surfaces in the import alert / sync log.
         .sheet(isPresented: $showingPairingPIN) {
             SelfPairingPINSheet(controller: SelfPairingController.shared) { outcome in
                 importMessage = outcome
@@ -221,6 +222,38 @@ struct SettingsView: View {
                     syncEngine.noteConfigurationChanged()
                     applyEngineConsequences()
                 })
+    }
+
+    /// The Pairing Method dropdown: selecting Self Pair below iOS 27 is
+    /// refused (the item is also grayed out); on 27 both routes are valid.
+    private var pairingMethodBinding: Binding<PairingMethod> {
+        Binding(get: { settings.pairingMethod },
+                set: { method in
+                    guard method != .selfPair || SettingsStore.supportsSelfPairing else { return }
+                    settings.pairingMethod = method
+                    syncEngine.noteConfigurationChanged()
+                })
+    }
+
+    /// One-line explanation under the picker of what the chosen route means
+    /// and what it needs.
+    private var pairingMethodFootnote: String {
+        switch settings.pairingMethod {
+        case .pairingFile:
+            var text = PairingMethod.pairingFile.subtitle
+            if PairingStore.shared.record == nil, PairingStore.shared.rpRecord == nil {
+                text += " — no pairing file imported yet (see Imports above)."
+            }
+            return text
+        case .selfPair:
+            if !SettingsStore.supportsSelfPairing {
+                return "Grayed out — Self Pairing needs iOS 27; this iPhone runs \(SettingsStore.osVersionLabel)."
+            }
+            if PairingStore.shared.rpRecord == nil {
+                return "Selected, but this iPhone is not self-paired yet — use Pair This iPhone below first."
+            }
+            return PairingMethod.selfPair.subtitle
+        }
     }
 
     /// Side effects of switching engine mode: start/stop the engines.
@@ -361,69 +394,110 @@ struct SettingsView: View {
     private var lockdownSections: some View {
         Group {
             Section {
-                // iOS 27 self-pairing: the phone pairs with iTimer itself,
-                // no computer, no VPN. Once paired, pushes route over the
-                // RSD TLS-PSK tunnel (Rust core).
-                if let rp = pairing.rpRecord {
-                    HStack {
-                        MicroLabel(text: "SELF-PAIRED (iOS 27)")
-                        Spacer()
-                        StatusBadge(text: "Paired", kind: .positive)
-                    }
-                    LabeledRow(label: "Device", value: rp.deviceName)
-                    HStack {
-                        Text("Paired at")
-                        Spacer()
-                        Text(rp.pairedAt, style: .date)
-                            .foregroundColor(.secondary)
-                    }
-                    Button(role: .destructive) {
-                        pairing.deleteRPRecord()
-                    } label: {
-                        Text("Forget Self-Pairing")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(.red)
-                } else {
-                    Button {
-                        startSelfPairing()
-                    } label: {
-                        Label("Pair This iPhone (iOS 27)", systemImage: "link.badge.plus")
-                            .foregroundColor(.primary)
-                    }
-                    .disabled(SelfPairingController.shared.isBusy)
-                    if SelfPairingController.shared.isRunning {
-                        LabeledRow(label: "Status", value: SelfPairingController.shared.statusText)
-                    }
-                    if let rpErr = selfPairingMessage {
-                        Text(rpErr)
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    }
+                // THE dropdown: which route clock pushes take. Self Pair is
+                // grayed out below iOS 27 (the phone's RemotePairing
+                // infrastructure does not exist there); Pairing File stays
+                // selectable on every version, 16 through 27.
+                Picker("Pairing Method", selection: pairingMethodBinding) {
+                    Text(PairingMethod.pairingFile.title).tag(PairingMethod.pairingFile)
+                    Text(PairingMethod.selfPair.title)
+                        .tag(PairingMethod.selfPair)
+                        .foregroundColor(SettingsStore.supportsSelfPairing
+                                         ? .primary : Color.secondary.opacity(0.4))
                 }
+                .tint(DesignSystem.accent)
+                LabeledRow(label: "This iPhone", value: SettingsStore.osVersionLabel)
+                Text(pairingMethodFootnote)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            } header: {
+                SectionHeader(title: "Pairing Method")
+            } footer: {
+                SectionFooter(text: PairingMethod.selfPair.subtitle)
+            }
 
-                // Push endpoint for the RSD route (49152 is where iOS 27
-                // serves remotepairingdeviced; moved when the port is held).
-                if pairing.rpRecord != nil {
-                    TextField("Host", text: $settings.rsEndpointHost)
-                        .keyboardType(.numbersAndPunctuation)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Stepper(value: $settings.rsEndpointPort, in: 1024...65535) {
+            // Self-pairing controls: only meaningful when the route is (or
+            // can be) selected. On iOS 27 the whole flow lives here; below 27
+            // the section is replaced by a one-line explanation.
+            if SettingsStore.supportsSelfPairing {
+                Section {
+                    if let rp = pairing.rpRecord {
                         HStack {
-                            Text("RSD port")
+                            MicroLabel(text: "SELF-PAIRED (iOS 27)")
                             Spacer()
-                            Text(String(settings.rsEndpointPort))
+                            StatusBadge(text: "Paired", kind: .positive)
+                        }
+                        LabeledRow(label: "Device", value: rp.deviceName)
+                        HStack {
+                            Text("Paired at")
+                            Spacer()
+                            Text(rp.pairedAt, style: .date)
                                 .foregroundColor(.secondary)
-                                .monospacedDigit()
+                        }
+                        Button(role: .destructive) {
+                            pairing.deleteRPRecord()
+                        } label: {
+                            Text("Forget Self-Pairing")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(.red)
+                    } else {
+                        Button {
+                            startSelfPairing()
+                        } label: {
+                            Label("Pair This iPhone (iOS 27)", systemImage: "link.badge.plus")
+                                .foregroundColor(.primary)
+                        }
+                        .disabled(SelfPairingController.shared.isBusy)
+                        if SelfPairingController.shared.isRunning {
+                            Button {
+                                showingPairingPIN = true
+                            } label: {
+                                Label("Show PIN & Status", systemImage: "eye")
+                            }
+                            LabeledRow(label: "Status", value: SelfPairingController.shared.statusText)
+                        }
+                        if let rpErr = selfPairingMessage {
+                            Text(rpErr)
+                                .font(.footnote)
+                                .foregroundColor(.secondary)
                         }
                     }
+
+                    // Push endpoint for the RSD route (49152 is where iOS 27
+                    // serves remotepairingdeviced; moved when the port is
+                    // held).
+                    if pairing.rpRecord != nil {
+                        TextField("Host", text: $settings.rsEndpointHost)
+                            .keyboardType(.numbersAndPunctuation)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Stepper(value: $settings.rsEndpointPort, in: 1024...65535) {
+                            HStack {
+                                Text("RSD port")
+                                Spacer()
+                                Text(String(settings.rsEndpointPort))
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                } header: {
+                    SectionHeader(title: "Self-Pairing (iOS 27)")
+                } footer: {
+                    SectionFooter(text: "Tap Pair, then open Settings › Privacy & Security › Developer Mode, scroll to the bottom and tap the “iTimer” host. Keep this phone on Wi-Fi; you can switch apps — iTimer keeps advertising in the background and the PIN also arrives as a notification. After pairing, clock pushes travel the phone's own RSD tunnel with no computer or VPN.")
                 }
-            } header: {
-                SectionHeader(title: "Self-Pairing (iOS 27)")
-            } footer: {
-                SectionFooter(text: "On iOS 27 the iPhone can pair with iTimer itself (SideInstaller-style): tap Pair, then open Settings ▸ General ▸ Developer and tap the iTimer host — enter the PIN iTimer shows. No computer or VPN needed; clock pushes then go through the phone's own remote-pairing tunnel.")
+            } else {
+                Section {
+                    Text("Self Pairing needs iOS 27 — this iPhone runs \(SettingsStore.osVersionLabel), so only the Pairing File route is available.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                } header: {
+                    SectionHeader(title: "Self-Pairing (iOS 27)")
+                } footer: {
+                    SectionFooter(text: "The phone's Developer-Mode pairing screen (Settings › Privacy & Security › Developer Mode) appears from iOS 27; older systems have no RemotePairing listener for iTimer to advertise to.")
+                }
             }
 
             Section {
@@ -506,7 +580,7 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                SectionHeader(title: "Lockdown Pairing File Mode")
+                SectionHeader(title: "Lockdown Clock Push")
             } footer: {
                 SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
             }
@@ -531,12 +605,31 @@ struct SettingsView: View {
                         if syncEngine.isSyncing { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(syncEngine.isSyncing || pairing.record == nil)
+                .disabled(syncEngine.isSyncing || !hasAnyPairing)
+                LabeledRow(label: "Active route", value: activeRouteLabel)
             } header: {
                 SectionHeader(title: "Auto-Sync on Drift")
             } footer: {
                 SectionFooter(text: "iTimer watches Date() against its expected virtual clock. When iOS's timed daemon snaps the clock back — say after Wi-Fi or Airplane Mode changes — a lockdownd SetValue is pushed over the tunnel to restore the custom time. Threshold defaults to 1.5 seconds.")
             }
+        }
+    }
+
+    /// Whether any pairing credential exists for the lockdown engine.
+    private var hasAnyPairing: Bool {
+        pairing.record != nil || pairing.rpRecord != nil
+    }
+
+    /// Which route the next push will take, for the row under Sync Clock Now.
+    private var activeRouteLabel: String {
+        switch settings.pairingMethod {
+        case .selfPair:
+            return PairingStore.shared.rpRecord != nil
+                ? "Self Pair · RSD tunnel" : "Self Pair · not paired yet"
+        case .pairingFile:
+            if PairingStore.shared.record != nil { return "Pairing File · tunnel" }
+            return PairingStore.shared.rpRecord != nil
+                ? "Pairing File · RP record via RSD" : "Pairing File · none imported"
         }
     }
 
@@ -777,6 +870,8 @@ struct SettingsView: View {
                 .tint(DesignSystem.accent)
             Toggle("Show real reference clock", isOn: $settings.showRealClock)
                 .tint(DesignSystem.accent)
+            Toggle("Technical readout (epoch · hex · JDN)", isOn: $settings.showTechnicalReadout)
+                .tint(DesignSystem.accent)
             Picker("Hero clock style", selection: $settings.clockStyle) {
                 ForEach(ClockDisplayStyle.allCases) { s in
                     Text(s.title).tag(s)
@@ -789,7 +884,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Display & Feel")
         } footer: {
-            SectionFooter(text: "24-hour controls the big Clock readout. Haptics fire on apply, quick shifts, jumps and dice rolls. The seconds bar sweeps once per virtual minute.")
+            SectionFooter(text: "24-hour controls the big Clock readout. Haptics fire on apply, quick shifts, jumps and dice rolls. The seconds bar sweeps once per virtual minute. The technical readout adds the epoch / hex / Julian Day line under the hero clock, and the drift sparkline on Home tracks how far the device clock wanders from the virtual one.")
         }
     }
 
@@ -941,7 +1036,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Automation & Shortcuts")
         } footer: {
-            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://speed runs Time Rush; itimer://schedule adds virtual-time events; itimer://jump works like set but lists saved jumps with ?list=1.")
+            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://speed runs Time Rush; itimer://schedule adds virtual-time events; itimer://pair starts self-pairing on iOS 27 or switches the Pairing Method with ?method=self|file.")
         }
     }
 
@@ -959,6 +1054,9 @@ struct SettingsView: View {
     itimer://schedule?list=1
     itimer://schedule?clear=1
     itimer://alarm?style=haptic
+    itimer://pair              (self-pair, iOS 27)
+    itimer://pair?method=file
+    itimer://pair?status=1
     itimer://deep          (on)
     itimer://deep?off=1    (off)
     itimer://deep?step=1   (one roll now)
@@ -1174,9 +1272,13 @@ struct DomainEditorSheet: View {
 
 /// PIN surface for the iOS 27 self-pairing run: shows the host status and,
 /// once the phone reaches the PIN stage, the 6-digit code to enter in
-/// Settings ▸ General ▸ Developer. Cancelling the sheet cancels the run —
-/// the PIN has nowhere else to be read, and pairing cannot proceed without
-/// it being entered.
+/// Settings ▸ Privacy & Security ▸ Developer Mode (scroll to the bottom).
+///
+/// Closing this sheet does NOT cancel the run — the run survives the app
+/// being backgrounded (UIKit background task) so the advertisement stays up
+/// while the user is inside system Settings; the PIN also arrives as a
+/// notification. Pairing ends on its own (this sheet reports the outcome) or
+/// when explicitly cancelled with the Cancel button.
 struct SelfPairingPINSheet: View {
     @ObservedObject var controller: SelfPairingController
     /// Called once with the outcome message when the run ends on its own.
@@ -1195,7 +1297,7 @@ struct SelfPairingPINSheet: View {
                 Text("Pair This iPhone")
                     .font(.title2.bold())
 
-                Text("Open Settings ▸ General ▸ Developer on this iPhone, tap the host named “iTimer”, and enter the PIN below.")
+                Text("Open Settings › Privacy & Security › Developer Mode on this iPhone, scroll to the bottom, tap the host named “iTimer”, then enter the PIN below. You can leave iTimer — the PIN also arrives as a notification and pairing keeps running.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
@@ -1225,7 +1327,7 @@ struct SelfPairingPINSheet: View {
                     controller.cancel()
                     dismiss()
                 } label: {
-                    Text("Cancel")
+                    Text("Cancel Pairing")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -1236,11 +1338,16 @@ struct SelfPairingPINSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        controller.cancel()
+                    Button("Close") {
+                        // Intentionally does NOT cancel — the run keeps
+                        // advertising in the background; reopen this sheet
+                        // from Settings to watch it again.
                         dismiss()
                     }
                 }
+            }
+            .onDisappear {
+                // The run continues after the sheet closes; nothing to do.
             }
             .onChange(of: controller.isRunning) { running in
                 // The run finished on its own (success or failure): report

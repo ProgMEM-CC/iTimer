@@ -262,6 +262,32 @@ struct HomeView: View {
                     }
                 }
 
+                // Technical readout: epoch / hex / Julian Day — the nerd line,
+                // opt-in from Settings ▸ Display & Feel.
+                if settings.showTechnicalReadout {
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        let v = time.currentVirtualNow
+                        VStack(alignment: .leading, spacing: DesignSystem.grid4) {
+                            MicroLabel(text: "TECHNICAL")
+                            Text(Self.technicalLine(for: v))
+                                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    Divider()
+                }
+
+                // Drift sparkline: how far the device clock has been from
+                // the virtual one over the last two minutes, one point per
+                // second. Flat at zero = the phone is following iTimer.
+                if overrideEnabled {
+                    DriftSparkline(samples: time.driftHistory,
+                                   threshold: settings.driftThreshold)
+                        .padding(.vertical, 2)
+                    Divider()
+                }
+
                 Divider()
 
                 // Time Travel card: the offset translated into fun units and
@@ -290,6 +316,20 @@ struct HomeView: View {
         f.dateStyle = .medium
         f.timeStyle = .none
         return f
+    }
+
+    /// The nerd line: Unix epoch, hexadecimal epoch, and Julian Day Number
+    /// of the virtual time, one line, copy-selectable.
+    nonisolated private static func technicalLine(for date: Date) -> String {
+        let epoch = date.timeIntervalSince1970
+        let wholeSeconds = Int64(epoch.rounded(.down))
+        let fracMs = Int((epoch - epoch.rounded(.down)) * 1000)
+        let hex = String(UInt64(bitPattern: wholeSeconds), radix: 16, uppercase: false)
+        // Julian Day Number of the epoch's calendar day: the classic
+        // integer astronomers use (JDN 2440588 = 1970-01-01).
+        let daysSince1970 = Int(floor(epoch / 86_400))
+        let jdn = 2_440_588 + daysSince1970
+        return "epoch \(wholeSeconds).\(String(format: "%03d", fracMs))  hex 0x\(hex)  JDN \(jdn)"
     }
 
     private var isFrozen: Bool { time.freezeEnabled }
@@ -783,14 +823,25 @@ struct HomeView: View {
                 }
             }
 
-            // Pairing status
+            // Pairing status — both records plus the active route
             HStack {
-                Text("Pairing file")
+                Text("Pairing method")
                 Spacer()
-                if pairing.record != nil {
-                    StatusBadge(text: "Imported", kind: .positive)
+                if settings.engineMode == .lockdownPairing {
+                    StatusBadge(text: settings.pairingMethod.title, kind: .neutral)
+                } else if pairing.record != nil || pairing.rpRecord != nil {
+                    StatusBadge(text: "Record present", kind: .positive)
                 } else {
                     StatusBadge(text: "None", kind: .neutral)
+                }
+            }
+            if pairing.record != nil || pairing.rpRecord != nil {
+                HStack {
+                    Text("Pairing records")
+                    Spacer()
+                    Text(recordsLine)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
             }
 
@@ -851,6 +902,14 @@ struct HomeView: View {
         case .location:    return "Location"
         case .hybrid:      return "Audio + Location"
         }
+    }
+
+    /// Compact list of which pairing credentials exist, e.g. "file + self".
+    private var recordsLine: String {
+        var parts: [String] = []
+        if pairing.record != nil { parts.append("file") }
+        if pairing.rpRecord != nil { parts.append("self") }
+        return parts.joined(separator: " + ")
     }
 
     // MARK: Helpers
@@ -1272,5 +1331,61 @@ struct ScheduledEventEditorSheet: View {
                 }
             }
         }
+    }
+}
+
+/// Sparkline of the last two minutes of drift (device clock − virtual
+/// clock), one sample per second. Pure SwiftUI: bars from the midline,
+/// scaled so the drift threshold is always visible; flat at zero means the
+/// phone's clock is following iTimer's virtual time exactly.
+struct DriftSparkline: View {
+    var samples: [Double]
+    var threshold: Double
+
+    private static let midline = Color.secondary.opacity(0.35)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignSystem.grid4) {
+            HStack(spacing: DesignSystem.grid8) {
+                MicroLabel(text: "DRIFT TELEMETRY")
+                Spacer()
+                if let last = samples.last {
+                    Text(String(format: "%+.2f s", last))
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundColor(abs(last) > threshold ? DesignSystem.error : Color.secondary)
+                }
+            }
+            GeometryReader { geo in
+                let midY = geo.size.height / 2
+                let scale = geo.size.height / 2 / max(threshold, 0.5)
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(Self.midline)
+                        .frame(height: 1)
+                        .offset(y: midY - 0.5)
+                    HStack(alignment: .center, spacing: 1) {
+                        ForEach(Array(samples.enumerated()), id: \.offset) { _, sample in
+                            Rectangle()
+                                .fill(abs(sample) > threshold
+                                      ? DesignSystem.error.opacity(0.75)
+                                      : DesignSystem.accent.opacity(0.55))
+                                .frame(width: barWidth(total: geo.size.width),
+                                       height: min(max(abs(sample) * scale, sample == 0 ? 0.5 : 1.5),
+                                                  geo.size.height / 2))
+                                .offset(y: sample >= 0 ? -abs(sample) * scale / 2 : abs(sample) * scale / 2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, height: geo.size.height)
+                }
+            }
+            .frame(height: 44)
+        }
+    }
+
+    /// Bar width so the history fills the available width at the 120-sample
+    /// cap without ever over-drawing.
+    private func barWidth(total: CGFloat) -> CGFloat {
+        let count = max(samples.count, 60)
+        return max(1, (total - CGFloat(count)) / CGFloat(count))
     }
 }
