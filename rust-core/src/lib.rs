@@ -24,6 +24,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::net::SocketAddr;
+use std::os::fd::FromRawFd;
 use std::ptr::null_mut;
 
 use idevice::remote_pairing::{
@@ -103,14 +104,14 @@ pub unsafe extern "C" fn it_data_free(ptr: *mut u8, len: usize) {
 // ---------------------------------------------------------------------------
 
 /// One multi-thread runtime for the whole process. First use lazily starts it.
-fn block_on<F: std::future::Future>(fut: F) -> Result<F::Output, IdeviceError> {
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     use std::sync::OnceLock;
     use tokio::runtime::Runtime;
     static RT: OnceLock<Runtime> = OnceLock::new();
     let rt = RT.get_or_init(|| {
         Runtime::new().unwrap_or_else(|e| panic!("itimer_ffi: tokio runtime init failed: {e}"))
     });
-    Ok(rt.block_on(fut))
+    rt.block_on(fut)
 }
 
 // ---------------------------------------------------------------------------
@@ -183,11 +184,10 @@ pub unsafe extern "C" fn it_rp_file_write(
         return ffi_err(IdeviceError::FfiInvalidArg);
     }
     let bytes = unsafe { (*handle).0.to_bytes() };
-    // Hand out an exact-capacity allocation (boxed slice) so it_data_free's
+    // Exact-capacity allocation (boxed slice) so it_data_free's
     // Vec::from_raw_parts(ptr, len, len) reconstructs it validly.
-    let bytes = bytes.into_boxed_slice();
     let len = bytes.len();
-    let ptr = Box::into_raw(Box::from(bytes)) as *mut u8;
+    let ptr = Box::into_raw(bytes.into_boxed_slice()) as *mut u8;
     unsafe {
         *out_data = ptr;
         *out_len = len;
@@ -326,9 +326,8 @@ pub unsafe extern "C" fn it_pair_host_prepare(
         host_info,
     });
     // Exact-capacity allocation, same contract as it_rp_file_write.
-    let txt = txt.into_boxed_slice();
     let len = txt.len();
-    let ptr = Box::into_raw(Box::from(txt)) as *mut u8;
+    let ptr = Box::into_raw(txt.into_boxed_slice()) as *mut u8;
 
     unsafe {
         if !out_host_alt_irk.is_null() {
