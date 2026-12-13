@@ -32,6 +32,9 @@ struct SettingsView: View {
     @State private var showingPastePairing = false
     @State private var showingResetAllConfirm = false
     @State private var snippetProxy: ProxyApp = .singBox
+    /// Status/error line for the self-pairing flow (drives the PIN sheet too).
+    @State private var selfPairingMessage: String?
+    @State private var showingPairingPIN = false
 
     var body: some View {
         Form {
@@ -92,6 +95,14 @@ struct SettingsView: View {
                 importMessage = message
             }
             .environmentObject(pairing)
+        }
+        // iOS 27 self-pairing: PIN surface over Settings. Cancelling the
+        // sheet cancels the run (the PIN has nowhere else to be shown).
+        .sheet(isPresented: $showingPairingPIN) {
+            SelfPairingPINSheet(controller: SelfPairingController.shared) { outcome in
+                importMessage = outcome
+            }
+            .presentationDetents([.medium])
         }
     }
 
@@ -234,21 +245,26 @@ struct SettingsView: View {
     // MARK: Imports
 
     /// Pairing records come as `.mobiledevicepairing`, `.plist`, `.xml` or
-    /// extension-less exports, so the type list is permissive: a declared
-    /// custom type for the native extension plus `.data` keeps every real
-    /// pairing file selectable instead of greyed out in Files.
+    /// extension-less exports. The mobiledevicepairing type is DECLARED in
+    /// the app's Info.plist (UTExportedTypeDeclarations) and looked up by its
+    /// stable identifier — the earlier `UTType(filenameExtension:)` call
+    /// returned a dynamic `dyn.*` type, which makes the document picker grey
+    /// out EVERY file. `.data` keeps binary plists and extension-less exports
+    /// selectable; without it the picker only enables files the system
+    /// already indexed.
     private static let pairingTypes: [UTType] = {
         var types: [UTType] = [.xml, .propertyList, .data]
-        if let mobile = UTType(filenameExtension: "mobiledevicepairing") ?? UTType("com.itimer.lockdown-pairing") {
+        if let mobile = UTType("com.itimer.mobiledevicepairing") {
             types.insert(mobile, at: 0)
         }
         return types
     }()
 
-    /// Domain lists: `.txt` / `.list` / `.json` exports from any tool.
+    /// Domain lists: `.txt` / `.list` / `.json` exports from any tool. `.list`
+    /// is declared in Info.plist; `.data` keeps unknown extensions selectable.
     private static let domainTypes: [UTType] = {
         var types: [UTType] = [.plainText, .json, .data]
-        if let list = UTType(filenameExtension: "list") {
+        if let list = UTType("com.itimer.domainlist") {
             types.insert(list, at: 0)
         }
         return types
@@ -340,6 +356,72 @@ struct SettingsView: View {
 
     private var lockdownSections: some View {
         Group {
+            Section {
+                // iOS 27 self-pairing: the phone pairs with iTimer itself,
+                // no computer, no VPN. Once paired, pushes route over the
+                // RSD TLS-PSK tunnel (Rust core).
+                if let rp = pairing.rpRecord {
+                    HStack {
+                        MicroLabel(text: "SELF-PAIRED (iOS 27)")
+                        Spacer()
+                        StatusBadge(text: "Paired", kind: .positive)
+                    }
+                    LabeledRow(label: "Device", value: rp.deviceName)
+                    HStack {
+                        Text("Paired at")
+                        Spacer()
+                        Text(rp.pairedAt, style: .date)
+                            .foregroundColor(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        pairing.deleteRPRecord()
+                    } label: {
+                        Text("Forget Self-Pairing")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.red)
+                } else {
+                    Button {
+                        startSelfPairing()
+                    } label: {
+                        Label("Pair This iPhone (iOS 27)", systemImage: "link.badge.plus")
+                            .foregroundColor(.primary)
+                    }
+                    .disabled(SelfPairingController.shared.isBusy)
+                    if SelfPairingController.shared.isRunning {
+                        LabeledRow(label: "Status", value: SelfPairingController.shared.statusText)
+                    }
+                    if let rpErr = selfPairingMessage {
+                        Text(rpErr)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                // Push endpoint for the RSD route (49152 is where iOS 27
+                // serves remotepairingdeviced; moved when the port is held).
+                if pairing.rpRecord != nil {
+                    TextField("Host", text: $settings.rsEndpointHost)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Stepper(value: $settings.rsEndpointPort, in: 1024...65535) {
+                        HStack {
+                            Text("RSD port")
+                            Spacer()
+                            Text(String(settings.rsEndpointPort))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            } header: {
+                SectionHeader(title: "Self-Pairing (iOS 27)")
+            } footer: {
+                SectionFooter(text: "On iOS 27 the iPhone can pair with iTimer itself (SideInstaller-style): tap Pair, then open Settings ▸ General ▸ Developer and tap the iTimer host — enter the PIN iTimer shows. No computer or VPN needed; clock pushes then go through the phone's own remote-pairing tunnel.")
+            }
+
             Section {
                 // Tunnel preset picker.
                 Picker("Tunnel Preset", selection: $settings.tunnelPreset) {
@@ -775,6 +857,25 @@ struct SettingsView: View {
 
     // MARK: Import handling
 
+    // MARK: Self-pairing (iOS 27)
+
+    /// Launches the self-pairing flow and drives the PIN sheet: the sheet
+    /// stays up while the run is in flight, shows the PIN once the phone
+    /// reaches the PIN stage, and reports the outcome in the message line.
+    private func startSelfPairing() {
+        showingPairingPIN = true
+        selfPairingMessage = nil
+        Task { @MainActor in
+            do {
+                let result = try await SelfPairingController.shared.startPairing()
+                importMessage = result
+            } catch {
+                importMessage = error.localizedDescription
+            }
+            showingPairingPIN = false
+        }
+    }
+
     private func handleImport(_ kind: ImportKind, _ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -823,8 +924,7 @@ struct SettingsView: View {
 }
 
 /// Sheet for pasting a pairing record's raw plist / JSON text.
-struct PastePairingSheet: View {
-    @EnvironmentObject private var pairing: PairingStore
+struct PastePairingSheet: View {    @EnvironmentObject private var pairing: PairingStore
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     let onDone: (String) -> Void
@@ -914,6 +1014,90 @@ struct DomainEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+/// PIN surface for the iOS 27 self-pairing run: shows the host status and,
+/// once the phone reaches the PIN stage, the 6-digit code to enter in
+/// Settings ▸ General ▸ Developer. Cancelling the sheet cancels the run —
+/// the PIN has nowhere else to be read, and pairing cannot proceed without
+/// it being entered.
+struct SelfPairingPINSheet: View {
+    @ObservedObject var controller: SelfPairingController
+    /// Called once with the outcome message when the run ends on its own.
+    let onDone: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var reportedDone = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: DesignSystem.grid16) {
+                Image(systemName: "link.badge.plus")
+                    .font(.system(size: 40))
+                    .foregroundColor(.purple)
+                    .padding(.top, 24)
+
+                Text("Pair This iPhone")
+                    .font(.title2.bold())
+
+                Text("Open Settings ▸ General ▸ Developer on this iPhone, tap the host named “iTimer”, and enter the PIN below.")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, DesignSystem.grid20)
+
+                if let pin = controller.pin {
+                    Text(pin)
+                        .font(.system(size: 44, weight: .bold, design: .monospaced))
+                        .kerning(6)
+                        .padding(.horizontal, DesignSystem.grid24)
+                        .padding(.vertical, DesignSystem.grid8)
+                        .background(Color.purple.opacity(0.12))
+                        .cornerRadius(12)
+                } else {
+                    ProgressView()
+                        .padding(.vertical, 20)
+                }
+
+                Text(controller.statusText)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+
+                Spacer()
+
+                Button(role: .cancel) {
+                    controller.cancel()
+                    dismiss()
+                } label: {
+                    Text("Cancel")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .padding(.horizontal, DesignSystem.grid20)
+                .padding(.bottom, 24)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        controller.cancel()
+                        dismiss()
+                    }
+                }
+            }
+            .onChange(of: controller.isRunning) { running in
+                // The run finished on its own (success or failure): report
+                // the outcome once and close.
+                if !running && !reportedDone {
+                    reportedDone = true
+                    onDone(controller.statusText.isEmpty
+                           ? "Pairing ended." : controller.statusText)
+                    dismiss()
                 }
             }
         }

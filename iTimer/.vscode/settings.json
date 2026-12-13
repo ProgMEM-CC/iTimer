@@ -1,8 +1,0 @@
-{
-  // Sweetpad project defaults for VS Code (extension: sweetpad.sweetpad).
-  // The repo uses XcodeGen; run "xcodegen generate" once (or let Sweetpad
-  // offer it) before the first build. sweetpad.toml carries the scheme,
-  // configuration and unsigned-build xcodebuild args.
-  "sweetpad.build.scheme": "iTimer",
-  "sweetpad.build.configuration": "Release"
-}

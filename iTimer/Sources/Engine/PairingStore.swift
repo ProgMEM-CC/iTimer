@@ -15,6 +15,15 @@ struct PairingRecord: Codable, Equatable {
     var importedAt: Date
 }
 
+/// A RemotePairing (iOS 27, RSD-tunnel) record — the identity the phone
+/// minted for iTimer during self-pairing. Kept as the FFI's plist bytes so
+/// `it_rp_file_read` can rehydrate the live handle on demand.
+struct RPPairingRecord: Codable, Equatable {
+    var deviceName: String
+    var plistData: Data
+    var pairedAt: Date
+}
+
 enum PairingImportError: LocalizedError {
     case unreadableFile
     case notAPlist
@@ -41,15 +50,19 @@ final class PairingStore: ObservableObject {
     static let shared = PairingStore()
 
     @Published private(set) var record: PairingRecord?
+    /// The iOS 27 self-pairing (RSD) record, when the phone paired with itself.
+    @Published private(set) var rpRecord: RPPairingRecord?
     @Published private(set) var lastError: String?
 
     // String constants are Sendable; `nonisolated` keeps them usable from
     // keychain helpers regardless of future default-actor isolation changes.
     private nonisolated static let keychainService = "com.itimer.pairing"
     private nonisolated static let keychainAccount = "lockdown-pairing"
+    private nonisolated static let rpKeychainAccount = "remote-pairing"
 
     private init() {
         record = Self.loadFromKeychain()
+        rpRecord = Self.loadRPFromKeychain()
     }
 
     // MARK: Import
@@ -73,6 +86,14 @@ final class PairingStore: ObservableObject {
             data = try Data(contentsOf: url)
         } catch {
             throw PairingImportError.unreadableFile
+        }
+        // SideInstaller / iOS 27 self-pairing exports carry the RPPairing
+        // keys (public_key/private_key/identifier) instead of the classic
+        // lockdown fields — accept those here too, transparently.
+        if (try? Self.decodePairingPlist(data: data))?["HostID"] == nil,
+           let dict = try? Self.decodePairingPlist(data: data),
+           dict["public_key"] != nil || dict["private_key"] != nil || dict["identifier"] != nil {
+            return try importRPData(data)
         }
         return try importData(data)
     }
@@ -157,6 +178,75 @@ final class PairingStore: ObservableObject {
         record = nil
         SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .info,
                                         message: "Pairing file removed"))
+    }
+
+    // MARK: iOS 27 self-pairing (RP) record
+
+    /// The live FFI handle for the stored RP record, or nil when none is
+    /// stored. The handle is rehydrated from the Keychain bytes on each call
+    /// and must be freed with `it_rp_file_free` by the caller.
+    var rpFileHandle: UnsafeMutablePointer<ITRpPairingFile>? {
+        guard let rec = rpRecord else { return nil }
+        var handle: UnsafeMutablePointer<ITRpPairingFile>?
+        rec.plistData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            _ = it_rp_file_read(base.assumingMemoryBound(to: UInt8.self), raw.count, &handle)
+        }
+        return handle
+    }
+
+    /// Stores (or replaces) the self-pairing record from a fresh FFI handle
+    /// and takes ownership of it. Replaces the classic record too: a device
+    /// that self-paired should push over the RSD route, and keeping a stale
+    /// lockdown record around invites the wrong route.
+    func storeRPFile(handle: UnsafeMutablePointer<ITRpPairingFile>, deviceName: String) throws {
+        defer { it_rp_file_free(handle) }
+        var dataPtr: UnsafeMutablePointer<UInt8>?
+        var dataLen = 0
+        try Self.throwFFI(it_rp_file_write(handle, &dataPtr, &dataLen))
+        guard let dataPtr else { throw SelfPairingController.SelfPairingError.ffi("serialize failed") }
+        defer { it_data_free(dataPtr, dataLen) }
+
+        let rec = RPPairingRecord(deviceName: deviceName,
+                                  plistData: Data(bytes: dataPtr, count: dataLen),
+                                  pairedAt: Date())
+        try Self.saveRPToKeychain(rec)
+        rpRecord = rec
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
+                                        message: "Self-pairing record stored for \(deviceName)"))
+    }
+
+    /// Imports an RP record from raw plist bytes (a .mobiledevicepairing
+    /// file with `public_key` / `private_key` / `identifier` keys — what
+    /// SideInstaller exports). Returns a human-readable confirmation.
+    func importRPData(_ data: Data) throws -> String {
+        var handle: UnsafeMutablePointer<ITRpPairingFile>?
+        var ffErr: UnsafeMutablePointer<ITFFIError>?
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { return }
+            ffErr = it_rp_file_read(base.assumingMemoryBound(to: UInt8.self), raw.count, &handle)
+        }
+        try Self.throwFFI(ffErr)
+        guard let handle else { throw SelfPairingController.SelfPairingError.ffi("read returned no handle") }
+        try storeRPFile(handle: handle, deviceName: "This iPhone")
+        return "Remote-pairing record imported."
+    }
+
+    func deleteRPRecord() {
+        Self.deleteRPFromKeychain()
+        rpRecord = nil
+        SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .info,
+                                        message: "Self-pairing record removed"))
+    }
+
+    // MARK: FFI helpers
+
+    private static func throwFFI(_ err: UnsafeMutablePointer<ITFFIError>?) throws {
+        guard let err else { return }
+        let code = err.pointee.code
+        let msg = err.pointee.message.map { String(cString: $0) } ?? ""
+        it_error_free(err)
+        throw SelfPairingController.SelfPairingError.ffi(msg.isEmpty ? "FFI error code \(code)" : msg)
     }
 
     // MARK: Plist decoding
@@ -371,5 +461,44 @@ final class PairingStore: ObservableObject {
 
     private static func deleteFromKeychain() {
         SecItemDelete(keychainQuery() as CFDictionary)
+    }
+
+    // The RP record lives in the Keychain for the same reason as the classic
+    // one: it contains a private key (Ed25519).
+
+    private nonisolated static func rpKeychainQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: rpKeychainAccount,
+        ]
+    }
+
+    private static func saveRPToKeychain(_ rec: RPPairingRecord) throws {
+        let data = try JSONEncoder().encode(rec)
+        var query = rpKeychainQuery()
+        SecItemDelete(query as CFDictionary)
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
+                          userInfo: [NSLocalizedDescriptionKey: "Keychain write failed (\(status))."])
+        }
+    }
+
+    private static func loadRPFromKeychain() -> RPPairingRecord? {
+        var query = rpKeychainQuery()
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let rec = try? JSONDecoder().decode(RPPairingRecord.self, from: data) else { return nil }
+        return rec
+    }
+
+    private static func deleteRPFromKeychain() {
+        SecItemDelete(rpKeychainQuery() as CFDictionary)
     }
 }

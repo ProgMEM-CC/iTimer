@@ -34,6 +34,11 @@ targets:
       - target: PacketTunnel
         embed: true
         codeSign: false
+      # Rust FFI for iOS 27 self-pairing + RSD tunnel clock pushes
+      # (rust-core/; rebuilt by rust-core/build-rust.sh — CI builds it
+      # before xcodegen; the xcframework is not committed).
+      - framework: ITimerFFI.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_NAME: iTimer

@@ -289,6 +289,15 @@ final class SettingsStore: ObservableObject {
     @Published var lockdownPortMode: LockdownPortMode {
         didSet { persist(lockdownPortMode.rawValue, "itimer.lockdownPortMode") }
     }
+    /// Self-pairing push endpoint: the phone's own remotepairingdeviced
+    /// listener. 49152 is where iOS 27 serves it; tunable because the
+    /// listener takes a different port when 49152 is held.
+    @Published var rsEndpointHost: String {
+        didSet { persist(rsEndpointHost, "itimer.rsEndpointHost") }
+    }
+    @Published var rsEndpointPort: UInt16 {
+        didSet { persist(Int(rsEndpointPort), "itimer.rsEndpointPort") }
+    }
     @Published var pushTimeZone: Bool {
         didSet { persist(pushTimeZone, "itimer.pushTimeZone") }
     }
@@ -371,6 +380,9 @@ final class SettingsStore: ObservableObject {
         tunnelPreset     = TunnelPreset(rawValue: d.string(forKey: "itimer.tunnelPreset") ?? "") ?? .stosDefault
         customHost       = d.string(forKey: "itimer.customHost") ?? ""
         customPort       = d.string(forKey: "itimer.customPort") ?? "62078"
+        rsEndpointHost   = d.string(forKey: "itimer.rsEndpointHost") ?? "127.0.0.1"
+        let storedRSPort = d.integer(forKey: "itimer.rsEndpointPort")
+        rsEndpointPort   = storedRSPort > 0 ? UInt16(storedRSPort) : 49152
         lockdownPortMode = LockdownPortMode(rawValue: d.string(forKey: "itimer.lockdownPortMode") ?? "") ?? .standard
         pushTimeZone     = (d.object(forKey: "itimer.pushTimeZone") as? Bool) ?? true
         timeZoneID       = d.string(forKey: "itimer.timeZoneID") ?? TimeZone.current.identifier
@@ -437,6 +449,8 @@ final class SettingsStore: ObservableObject {
         tunnelPreset = .stosDefault
         customHost = ""
         customPort = "62078"
+        rsEndpointHost = "127.0.0.1"
+        rsEndpointPort = 49152
         lockdownPortMode = .standard
         pushTimeZone = true
         timeZoneID = TimeZone.current.identifier

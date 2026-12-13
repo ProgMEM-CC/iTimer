@@ -1,9 +1,0 @@
-build/
-out/
-*.xcodeproj
-.DS_Store
-xcuserdata/
-# Rust build output (rebuilt by rust-core/build-rust.sh / CI)
-ITimerFFI.xcframework
-rust-core/target/
-rust-core/Cargo.lock

@@ -16,6 +16,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set up Rust toolchain
+        # rust-core (iOS 27 self-pairing + RSD tunnel FFI) builds before
+        # xcodegen so ITimerFFI.xcframework exists when the project links it.
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
       - name: Show SDK capability diagnostics
         # Print the NetworkExtension override points from the SDK's plain-text
         # Objective-C headers so any future API drift is visible in the log.

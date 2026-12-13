@@ -42,15 +42,16 @@ Engine capabilities by signing channel:
 | Deep Mode | The chaos engine: six patterns — Shuffle (random offsets from real time), Jitter (constant small wobble), Rewind (time runs backwards), Groundhog (the same minute repeats), Time Warp (random eras 1970–2040) and Pendulum (sinusoidal swing around real time) — with configurable tick interval (1 s – 5 min) and magnitude (±5 min to ±1 year). Every engine mode serves the chaos: lockdownd pushes, NTP replies and VPN interception all follow the re-rolling clock. Turn on manually, per-step with "Roll Once Now", or from Shortcuts via `itimer://deep` |
 | Fun & games | Jump To lands the clock on famous moments (Moon Landing, Y2K, the iPhone reveal, the Unix epoch, Back to the Future Day, Next New Year); Dice Roll jumps a random ±magnitude from now with a warning haptic |
 | Engine 1 | Lockdown Pairing File Mode — pure Swift `lockdownd` client (QueryType → StartSession → TLS with imported HostCertificate/HostPrivateKey → SetValue `TimeIntervalSince1970` + optional `TimeZone` → StopSession) over StosVPN / LocalDevVPN; tunnel presets `10.7.0.1:62078`, `10.7.0.2:62078`, `127.0.0.1:62078`, custom; utun detection via `getifaddrs` with per-interface address + link MTU (sing-box / Clash TUN devices appear here); auto re-sync on drift > configurable threshold (default 1.5 s); quick-launch `localdevvpn://` / `stosvpn://`; standard + RemoteXPC/CoreDevice port modes |
+| Self-pairing | **iOS 27 "Pair This iPhone"** (SideInstaller-style, no computer, no VPN): the app advertises itself as a `_remotepairing-pairable-host._tcp` host, the phone pairs with it from Settings ▸ General ▸ Developer, and the minted RemotePairing record then carries clock pushes through the phone's own `remotepairingdeviced` listener (RSD TLS-PSK tunnel → `com.apple.mobile.lockdown.remote.trusted` → the same `SetValue TimeIntervalSince1970`/`TimeZone` flight). Powered by the Rust core in `rust-core/` (`idevice` crate); the PIN surfaces in a sheet and as a notification so it stays readable over Settings |
 | Engine 2 | Port 12300 standalone RFC 5905 NTPv4 server (`NWListener` UDP, LI=0 VN=4 Mode=4 Stratum configurable, 64-bit NTP timestamps from the virtual clock) with routing snippets for **sing-box and sing-box MT (JSON)**, **Clash / mihomo (YAML hosts + fake-ip-filter)**, Shadowrocket, Surge, Stash and dnsmasq; port & bind changes apply live |
 | Engine 3 | `NEPacketTunnelProvider` interceptor that resolves the imported NTP domain list to a synthetic capture range and answers UDP/123 with the virtual clock (requires the embedded extension — see the signing table); user-configurable TUN MTU (1280–9000, default 1400) mirroring the sing-box/Clash MT presets |
 | Automation | `itimer://` URL scheme for Shortcuts, scripts and other apps: `set` (epoch or ISO-8601 date), `offset?seconds=`, `random?max=`, `deep` (on / off / step), `freeze` (on / off), `sync`, `reset` — every action logs to the sync log; copyable cheatsheet in Settings ▸ Automation |
 | Keep-alive | Optional background execution (OFF by default): Silent Audio (zero-amplitude loop, `.mixWithOthers`), Location Services (3 km accuracy, no auto-pause), or Hybrid |
 | Freeze time | Optional "Freeze Time" switch: the spoofed clock stays pinned exactly at the set date and does not advance — honored by **all three engine modes** (lockdownd freeze-hold pushes, constant NTP timestamps, constant packet-tunnel answers) |
-| Pairing import | `.mobiledevicepairing`, `.plist` (XML/binary), `.xml` and JSON exports from `idevice_pair`, `idevicepair` and `pymobiledevice3` — via the file picker **or by pasting the raw text**; keys are stored in the iOS Keychain, never in plain defaults; unrecognized private-key encodings import with a visible warning instead of being silently rejected |
+| Pairing import | `.mobiledevicepairing`, `.plist` (XML/binary), `.xml` and JSON exports from `idevice_pair`, `idevicepair` and `pymobiledevice3` — via the file picker **or by pasting the raw text**; iOS 27 RemotePairing exports (SideInstaller `.mobiledevicepairing` with `public_key`/`private_key`/`identifier`) are recognized as self-pairing records; the file type is declared in the app's Info.plist so the picker enables the files (the earlier dynamic-UTType lookup greyed everything out); keys are stored in the iOS Keychain, never in plain defaults; unrecognized private-key encodings import with a visible warning instead of being silently rejected |
 | Time core | Virtual clock anchored to `ProcessInfo.systemUptime`, persisted across launches, high-precision `DispatchSourceTimer` + `TimelineView` ticking, drift detection against the device's real clock |
 | Settings | Deep Mode configuration, imports (file + paste), engine routing, per-mode sections (tunnel presets & status with MTU, drift auto-sync, NTP server, proxy snippets, VPN interceptor + MTU), background keep-alive, display & feel (24-hour clock, haptics), automation cheatsheet, danger zone (reset all settings, clear sync log), about |
-| CI | GitHub Actions (`.github/workflows/build-ipa.yml`, macOS runner): xcodegen → unsigned merged build → `iTimer-unsigned.ipa` and `iTimer-src.zip` uploaded as downloadable workflow artifacts |
+| CI | GitHub Actions (`.github/workflows/build-ipa.yml`, macOS runner): Rust toolchain → rust-core build (`ITimerFFI.xcframework`) → xcodegen → unsigned merged build → `iTimer-unsigned.ipa` and `iTimer-src.zip` uploaded as downloadable workflow artifacts |
 
 ## Requirements
 
@@ -59,6 +60,9 @@ Engine capabilities by signing channel:
   declaration (`[String: NSObject]` options, `@Sendable` handler) and
   therefore needs the iOS 26 SDK.
 - [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`
+- Rust toolchain with the `aarch64-apple-ios` target (`rustup target add
+  aarch64-apple-ios`) — only for the self-pairing Rust core; CI installs it
+  automatically.
 
 ## Building
 
@@ -67,6 +71,9 @@ Engine capabilities by signing channel:
 ./Scripts/build.sh ipa      # iTimer-unsigned.ipa only
 ./Scripts/build.sh src      # iTimer-src.zip only
 ```
+
+The first IPA build compiles `rust-core/` into `ITimerFFI.xcframework`
+(cached afterwards; rebuild explicitly with `bash rust-core/build-rust.sh`).
 
 ### Building via GitHub Actions
 
@@ -199,3 +206,15 @@ The IPA is intentionally unsigned. Sign it for your distribution channel:
   Interceptor page shows "Extension unavailable".
 - Background keep-alive uses the `audio` and `location` UIBackgroundModes
   declared in the Info.plist; both are optional and OFF by default.
+
+## Attribution
+
+- The iOS 27 self-pairing flow follows the approach published by
+  **SideInstaller by FrizzleM**
+  ([github.com/FrizzleM/SideInstaller](https://github.com/FrizzleM/SideInstaller)):
+  advertise a `_remotepairing-pairable-host._tcp` host, let the phone pair
+  from Settings, show the PIN over Settings, then reuse the minted
+  RemotePairing record. iTimer contains no SideInstaller code — the
+  protocol implementation is the MIT-licensed
+  [`idevice` crate by Jackson Coxson](https://github.com/jkcoxson/idevice),
+  wrapped by the local FFI in `rust-core/` (see `rust-core/README.md`).

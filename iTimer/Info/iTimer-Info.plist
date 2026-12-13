@@ -66,6 +66,70 @@
         </array>
         <key>NSLocalNetworkUsageDescription</key>
         <string>iTimer runs a local NTP time server on your device and talks to lockdownd over the local VPN tunnel to set the system clock. It only communicates with services on your own device or LAN.</string>
+        <key>NSBonjourServices</key>
+        <array>
+                <string>_remotepairing-pairable-host._tcp</string>
+                <string>_itimer-probe._tcp</string>
+        </array>
+        <key>UTExportedTypeDeclarations</key>
+        <array>
+                <dict>
+                        <key>UTTypeIdentifier</key>
+                        <string>com.itimer.mobiledevicepairing</string>
+                        <key>UTTypeDescription</key>
+                        <string>Mobile Device Pairing Record</string>
+                        <key>UTTypeConformsTo</key>
+                        <array>
+                                <string>public.xml</string>
+                                <string>public.data</string>
+                        </array>
+                        <key>UTTypeTagSpecification</key>
+                        <dict>
+                                <key>public.filename-extension</key>
+                                <array>
+                                        <string>mobiledevicepairing</string>
+                                </array>
+                        </dict>
+                </dict>
+                <dict>
+                        <key>UTTypeIdentifier</key>
+                        <string>com.itimer.domainlist</string>
+                        <key>UTTypeDescription</key>
+                        <string>iTimer Domain List</string>
+                        <key>UTTypeConformsTo</key>
+                        <array>
+                                <string>public.plain-text</string>
+                                <string>public.data</string>
+                        </array>
+                        <key>UTTypeTagSpecification</key>
+                        <dict>
+                                <key>public.filename-extension</key>
+                                <array>
+                                        <string>list</string>
+                                </array>
+                        </dict>
+                </dict>
+        </array>
+        <key>LSSupportsOpeningDocumentsInPlace</key>
+        <true/>
+        <key>CFBundleDocumentTypes</key>
+        <array>
+                <dict>
+                        <key>CFBundleTypeName</key>
+                        <string>Mobile Device Pairing Record</string>
+                        <key>CFBundleTypeRole</key>
+                        <string>Editor</string>
+                        <key>LSHandlerRank</key>
+                        <string>Owner</string>
+                        <key>LSItemContentTypes</key>
+                        <array>
+                                <string>com.itimer.mobiledevicepairing</string>
+                                <string>public.xml</string>
+                                <string>com.apple.xml-property-list</string>
+                                <string>public.data</string>
+                        </array>
+                </dict>
+        </array>
         <key>ITSAppUsesNonExemptEncryption</key>
         <false/>
         <key>ITSIntendedUseCase</key>

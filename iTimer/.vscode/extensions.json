@@ -1,8 +1,0 @@
-{
-  // Recommended extensions for the iTimer repo (used by Sweetpad).
-  // Install: code --install-extension sweetpad.sweetpad
-  "recommendations": [
-    "sweetpad.sweetpad",
-    "sswg.swift-lang"
-  ]
-}

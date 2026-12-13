@@ -97,6 +97,14 @@ final class LockdownSyncEngine: ObservableObject {
         // Guard: engine must be in lockdown mode for lockdownd pushes.
         guard settings.engineMode == .lockdownPairing else { return }
 
+        // Route 1: iOS 27 self-pairing record — push over the RSD TLS-PSK
+        // tunnel the phone itself serves. Needs no VPN and no classic pair
+        // record; the phone's remote-pairing listener does the verifying.
+        if PairingStore.shared.rpRecord != nil {
+            await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch)
+            return
+        }
+
         guard let record = PairingStore.shared.record else {
             SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
                                             message: "Sync skipped — no pairing file imported"))
@@ -147,6 +155,54 @@ final class LockdownSyncEngine: ObservableObject {
                                        duration: 0)
             SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
                                             message: "\(reason): \(error.localizedDescription)"))
+        }
+    }
+
+    /// Route 2 of the lockdown engine: the phone's own `remotepairingdeviced`
+    /// listener (49152 unless the phone moved it), pair-verified with the
+    /// self-pairing record, carrying the same SetValue as the classic
+    /// client. Blocking FFI call — runs detached.
+    private func pushOverRSD(reason: String, explicitEpoch: Double?) async {
+        let settings = SettingsStore.shared
+        let epoch = explicitEpoch ?? TimeManager.shared.currentVirtualNow.timeIntervalSince1970
+        guard let file = PairingStore.shared.rpFileHandle else {
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                            message: "Sync skipped — self-pairing record unreadable"))
+            return
+        }
+        defer { it_rp_file_free(file) }
+
+        let host = settings.rsEndpointHost
+        let port = settings.rsEndpointPort
+        let tz: String? = settings.pushTimeZone ? settings.timeZoneID : nil
+        let started = Date()
+
+        let err: UnsafeMutablePointer<ITFFIError>? = await Task.detached(priority: .userInitiated) {
+            host.withCString { hostC in
+                if let tz {
+                    tz.withCString { tzC in
+                        it_push_time(hostC, port, file, epoch, tzC)
+                    }
+                } else {
+                    it_push_time(hostC, port, file, epoch, nil)
+                }
+            }
+        }.value
+
+        let duration = Date().timeIntervalSince(started)
+        if let err {
+            let message = err.pointee.message.map { String(cString: $0) } ?? "code \(err.pointee.code)"
+            it_error_free(err)
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: message, duration: duration)
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                            message: "\(reason): RSD push failed — \(message)"))
+        } else {
+            lastResult = ResultSummary(date: Date(), success: true,
+                                       message: "RSD tunnel SetValue OK",
+                                       duration: duration)
+            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .success,
+                                            message: "Pushed \(Self.epochString(epoch)) over the RSD tunnel (\(reason), \(String(format: "%.2f", duration)) s)"))
         }
     }
 

@@ -22,6 +22,18 @@ command -v xcodebuild >/dev/null 2>&1 || { echo "ERROR: xcodebuild not found. In
 
 mkdir -p "$OUT"
 
+# Rust core for iOS 27 self-pairing + RSD tunnel pushes. Rebuilt only when
+# sources changed or the xcframework is missing (rust-core/build-rust.sh
+# skips cleanly when cargo is absent AND the framework exists).
+ensure_rust() {
+  if [ ! -e "$ROOT/ITimerFFI.xcframework" ]; then
+    echo "▸ Building Rust core (ITimerFFI.xcframework missing)…"
+    bash "$ROOT/rust-core/build-rust.sh"
+  else
+    echo "▸ ITimerFFI.xcframework up to date."
+  fi
+}
+
 # The AppIcon PNG is a binary blob, kept out of the text-only repo history on
 # some hosts; regenerate it on demand with the pure-stdlib generator.
 ensure_icon() {
@@ -41,8 +53,8 @@ make_src_zip() {
   # Parent dir of the zip is the iTimer folder itself; exclude build output
   # and generated project files.
   (cd "$ROOT" && zip -r -X "$OUT/iTimer-src.zip" \
-      project.yml Makefile Scripts Config iTimer PacketTunnel README.md .gitignore .github \
-      -x "*.DS_Store" -x "*/Info/*~" >/dev/null)
+      project.yml Makefile Scripts Config iTimer PacketTunnel rust-core README.md .gitignore .github \
+      -x "*.DS_Store" -x "*/Info/*~" -x "rust-core/target/*" -x "ITimerFFI.xcframework/*" >/dev/null)
   echo "  ✓ $OUT/iTimer-src.zip"
 }
 
@@ -87,10 +99,12 @@ unsigned_ipa() {
 case "${1:-all}" in
   src)  make_src_zip ;;
   ipa)
+    ensure_rust
     xcodegen_project
     unsigned_ipa
     ;;
   all)
+    ensure_rust
     xcodegen_project
     unsigned_ipa
     make_src_zip
