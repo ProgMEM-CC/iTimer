@@ -103,6 +103,9 @@ final class SelfPairingController: ObservableObject {
 
     private init() {}
 
+    /// Any operation in flight, which disables the Pair button.
+    var isBusy: Bool { isRunning }
+
     // MARK: Public API
 
     /// Starts a full self-pairing run; resolves with a result message for the

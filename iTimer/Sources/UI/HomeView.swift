@@ -20,6 +20,8 @@ struct HomeView: View {
     @State private var showTimePicker = false
     @State private var pickedDate: Date = Date()
     @State private var showingJumpMenu = false
+    /// Full-screen sync-log console (Home footer button opens it).
+    @State private var showingLogConsole = false
 
     var body: some View {
         Form {
@@ -39,20 +41,44 @@ struct HomeView: View {
                     jumpTo(target)
                 }
             }
+            Button("Any Point in History 🎲") {
+                jumpTo(Self.historyTargets.randomElement() ?? Self.jumpTargets[0])
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Land the clock on a moment in history — or a dice roll from now.")
         }
+        .sheet(isPresented: $showingLogConsole) {
+            LogConsoleSheet()
+        }
     }
 
-    /// Jump targets: famous moments + the dice. Epochs verified constants.
+    /// Jump targets: famous moments + the dice. Epochs computed and verified
+    /// against the documented UTC instants (scripts/audit_features.py).
     private static let jumpTargets: [JumpTarget] = [
-        JumpTarget(title: "Moon Landing — Jul 20, 1969", epoch: -14_181_000),      // 20 Jul 1969 20:17 UTC
-        JumpTarget(title: "Y2K — Jan 1, 2000", epoch: 946_684_800),                 // 01 Jan 2000 00:00 UTC
-        JumpTarget(title: "iPhone Reveal — Jan 9, 2007", epoch: 1_168_556_400),    // 09 Jan 2007 17:00 UTC (approx.)
+        JumpTarget(title: "Moon Landing — Jul 20, 1969", epoch: -14_182_940),     // 1969-07-20 20:17:40 UTC
+        JumpTarget(title: "Y2K — Jan 1, 2000", epoch: 946_684_800),               // 2000-01-01 00:00:00 UTC
+        JumpTarget(title: "iPhone Reveal — Jan 9, 2007", epoch: 1_168_362_000),    // 2007-01-09 17:00 UTC (keynote)
         JumpTarget(title: "Unix Epoch — Jan 1, 1970", epoch: 0),
-        JumpTarget(title: "Back to the Future Day — Oct 21, 2015", epoch: 1_445_408_000), // 21 Oct 2015 07:00 UTC (approx.)
-        JumpTarget(title: "Next New Year — Jan 1, 2027", epoch: 1_800_028_800),
+        JumpTarget(title: "Back to the Future Day — Oct 21, 2015", epoch: 1_445_470_140), // 2015-10-21 23:29 UTC (DeLorean arrival)
+        JumpTarget(title: "Next New Year — Jan 1, 2027", epoch: 1_798_761_600),
+    ]
+
+    /// Historical moments for "Any Point in History" — a random verified one
+    /// per tap. Each epoch is the documented UTC instant, computed and checked
+    /// by scripts/audit_features.py.
+    private static let historyTargets: [JumpTarget] = [
+        JumpTarget(title: "Fall of the Berlin Wall — Nov 9, 1989", epoch: 626_640_780),      // 1989-11-09 18:53 UTC (wall opening)
+        JumpTarget(title: "Woodstock Opens — Aug 15, 1969", epoch: -11_941_200),            // 1969-08-15 ~19:00
+        JumpTarget(title: "First Website Goes Live — Aug 6, 1991", epoch: 681_490_800),       // 1991-08-06 15:00 UTC (info.cern.ch)
+        JumpTarget(title: "Wright Brothers' First Flight — Dec 17, 1903", epoch: -2_084_084_700), // 1903-12-17 15:35 UTC (10:35 EST)
+        JumpTarget(title: "Titanic Sinks — Apr 15, 1912", epoch: -1_821_303_600),             // 1912-04-15 02:20 UTC (foundering)
+        JumpTarget(title: "VE Day — May 8, 1945", epoch: -777_880_800),                    // 1945-05-08 18:00 UTC (19:00 BST)
+        JumpTarget(title: "Armstrong's Step (UTC) — Jul 21, 1969", epoch: -14_159_040),       // 1969-07-21 02:56
+        JumpTarget(title: "Live Aid — Jul 13, 1985", epoch: 490_100_400),                    // 1985-07-13 11:00 UTC (12:00 BST)
+        JumpTarget(title: "Macintosh Debut — Jan 24, 1984", epoch: 443_815_200),              // 1984-01-24 18:00 UTC (10:00 PST)
+        JumpTarget(title: "Roswell Incident — Jul 8, 1947", epoch: -709_552_800),             // 1947-07-08 14:00 UTC (press release)
     ]
 
     private struct JumpTarget: Identifiable {
@@ -189,6 +215,16 @@ struct HomeView: View {
                             .font(DesignSystem.subReadout)
                             .foregroundColor(abs(offset) < 1 ? Color.secondary : DesignSystem.accent)
                     }
+                }
+
+                Divider()
+
+                // Time Travel card: the offset translated into fun units and
+                // the date on the other side of the warp.
+                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                    TimeTravelCard(offset: time.currentOffsetFromReal,
+                                   virtualDate: time.currentVirtualNow,
+                                   realDate: Date())
                 }
             }
             .padding(.vertical, 4)
@@ -532,6 +568,16 @@ struct HomeView: View {
                     .padding(.top, 4)
                 SyncLogList()
                     .frame(maxHeight: 132)
+                Button {
+                    showingLogConsole = true
+                } label: {
+                    Label("Open Activity Console", systemImage: "terminal")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(DesignSystem.accent)
             }
             .padding(.vertical, 4)
         } header: {
@@ -674,6 +720,148 @@ struct SyncLogRow: View {
         case .failure: return DesignSystem.error
         case .info:    return .secondary
         }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+}
+
+/// The Time Travel card: the active offset translated into ever-grander
+/// units ("that's X weeks / years / leap-years") plus the two dates side by
+/// side, so the fun of a big warp lands. Only shows when the override is on
+/// and the warp exceeds a minute — below that it stays out of the way.
+struct TimeTravelCard: View {
+    var offset: TimeInterval
+    var virtualDate: Date
+    var realDate: Date
+
+    var body: some View {
+        if abs(offset) >= 60 {
+            VStack(alignment: .leading, spacing: DesignSystem.grid8) {
+                MicroLabel(text: "TIME TRAVEL")
+                HStack(alignment: .top, spacing: DesignSystem.grid16) {
+                    Image(systemName: offset >= 0 ? "arrow.uturn.forward.circle.fill" : "arrow.uturn.backward.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundColor(offset >= 0 ? DesignSystem.accent : Color.purple)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: DesignSystem.grid4) {
+                        Text(headline)
+                            .font(.subheadline.weight(.semibold))
+                        Text(subline)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    /// "You are 4 weeks in the future" / "2 years in the past" style line.
+    private var headline: String {
+        let direction = offset >= 0 ? "future" : "past"
+        let absOffset = abs(offset)
+        let unit: (value: Double, name: String) = {
+            let m = absOffset / 60, h = m / 60, d = h / 24, w = d / 7, mo = d / 30.44, y = d / 365.25
+            switch absOffset {
+            case 3_600..<86_400:   return (h, "hour")
+            case 86_400..<604_800: return (d, "day")
+            case 604_800..<2_629_800: return (w, "week")
+            case 2_629_800..<31_557_600: return (mo, "month")
+            default:               return (y, "year")
+            }
+        }()
+        let value = Int(unit.value.rounded())
+        let plural = value == 1 ? "" : "s"
+        return "That's about \(value) \(unit.name)\(plural) in the \(direction)"
+    }
+
+    /// The two dates, one line, so the warp reads at a glance.
+    private var subline: String {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return "Virtual \(f.string(from: virtualDate)) · Real \(f.string(from: realDate))"
+    }
+}
+
+/// Full-screen console of every sync-log entry (the Home footer shows only
+/// the last few): every lockdownd push, NTP answer, drift event and system
+/// line, newest first, with copy-all and clear actions and the lifetime NTP
+/// request counter.
+struct LogConsoleSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries: [SyncLogEntry] = []
+    @State private var requestCount = 0
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        MicroLabel(text: "LIFETIME NTP ANSWERS")
+                        Spacer()
+                        Text("\(requestCount)")
+                            .font(.system(.body, design: .monospaced).weight(.semibold))
+                            .foregroundColor(DesignSystem.accent)
+                    }
+                } header: {
+                    Text("Statistics")
+                }
+                Section {
+                    if entries.isEmpty {
+                        Text("No sync activity yet.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(entries) { entry in
+                            SyncLogRow(entry: entry)
+                        }
+                    }
+                } header: {
+                    Text("Sync Log — \(entries.count) entries")
+                }
+            }
+            .navigationTitle("Activity Console")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(role: .destructive) {
+                        SharedStore.clearSyncLog()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(entries.isEmpty)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        UIPasteboard.general.string = entries
+                            .map { "\(Self.timeFormatter.string(from: $0.date)) [\($0.channel)] \($0.outcome == .failure ? "✗" : $0.outcome == .success ? "✓" : "·") \($0.message)" }
+                            .joined(separator: "\n")
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .disabled(entries.isEmpty)
+                }
+            }
+            .onAppear { reload() }
+            .onReceive(NotificationCenter.default.publisher(for: .syncLogDidChange)) { _ in reload() }
+            .onReceive(NotificationCenter.default.publisher(for: .ntpRequestCountDidChange)) { _ in reload() }
+        }
+    }
+
+    private func reload() {
+        entries = SharedStore.loadSyncLog()
+        requestCount = SharedStore.ntpRequestCount()
     }
 
     private static let timeFormatter: DateFormatter = {
