@@ -21,8 +21,12 @@ import SwiftUI
 /// • States — every control has explicit on/off/disabled/syncing states.
 enum DesignSystem {
 
-    // The one accent: Apple Clock orange.
-    static let accent = Color.orange
+    // The accent: defaults to Apple Clock orange; Settings can retint the
+    // whole app through AccentChoice (persisted, applied on every read).
+    static var accent: Color {
+        let raw = SharedStore.defaults.string(forKey: "itimer.accentChoice") ?? "orange"
+        return (AccentChoice(rawValue: raw) ?? .orange).color
+    }
 
     // Semantic colors only — everything adapts to light/dark automatically.
     static let success = Color.green
@@ -35,7 +39,10 @@ enum DesignSystem {
     static let microLabelSpacing: CGFloat = 0.8
 
     /// Large monospaced-digit clock readouts (tabular so digits don't shift).
+    /// The hero variant grows for the "Big digits" display style.
     static let clockReadout: Font = .system(size: 34, weight: .semibold).monospacedDigit()
+    static let heroClockReadout: Font = .system(size: 48, weight: .bold).monospacedDigit()
+    static let compactClockReadout: Font = .system(size: 24, weight: .semibold).monospacedDigit()
     static let subReadout: Font = .system(size: 17, weight: .medium).monospacedDigit()
 
     /// Spacing grid: multiples of 4.
@@ -126,5 +133,27 @@ struct SectionFooter: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, DesignSystem.grid16 + 4)
             .padding(.top, 2)
+    }
+}
+
+/// Thin progress bar showing the second hand's sweep through the current
+/// minute — a glanceable "is the clock alive" cue that also makes 0.5× and
+/// 60× Time Rush instantly visible.
+struct SecondsBar: View {
+    /// 0…1 progress through the current minute.
+    var progress: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.15))
+                Capsule()
+                    .fill(DesignSystem.accent)
+                    .frame(width: max(3, geo.size.width * progress))
+            }
+        }
+        .frame(height: 4)
+        .accessibilityLabel("Seconds progress")
     }
 }

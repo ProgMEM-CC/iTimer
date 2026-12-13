@@ -28,6 +28,8 @@ struct HomeView: View {
             masterToggleSection
             clockReadoutSection
             setDateTimeSection
+            timeRushSection
+            schedulerSection
             funSection
             quickShiftSection
             statusFooterSection
@@ -41,7 +43,14 @@ struct HomeView: View {
                     jumpTo(target)
                 }
             }
-            Button("Any Point in History 🎲") {
+            if settings.customJumpsInMenu {
+                ForEach(settings.customJumps) { jump in
+                    Button(jump.title) {
+                        jumpTo(JumpTarget(title: jump.title, epoch: jump.epoch))
+                    }
+                }
+            }
+            Button("Any Point in History") {
                 jumpTo(Self.historyTargets.randomElement() ?? Self.jumpTargets[0])
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
@@ -52,7 +61,19 @@ struct HomeView: View {
         .sheet(isPresented: $showingLogConsole) {
             LogConsoleSheet()
         }
+        .sheet(isPresented: $showingJumpEditor) {
+            CustomJumpEditorSheet()
+                .environmentObject(settings)
+        }
+        .sheet(isPresented: $showingEventEditor) {
+            ScheduledEventEditorSheet()
+                .environmentObject(settings)
+                .environmentObject(time)
+        }
     }
+
+    @State private var showingJumpEditor = false
+    @State private var showingEventEditor = false
 
     /// Jump targets: famous moments + the dice. Epochs computed and verified
     /// against the documented UTC instants (scripts/audit_features.py).
@@ -94,9 +115,10 @@ struct HomeView: View {
         haptic(.medium)
     }
 
-    /// The dice: one random jump within ±magnitude from real time.
+    /// The dice: one random jump within ±diceMaxSeconds from the current
+    /// reading. Size configurable in Settings (Home ▸ Fun & Games footer).
     private func rollDice() {
-        let max = TimeInterval(settings.deepMagnitude.rawValue)
+        let max = TimeInterval(settings.diceMaxSeconds)
         time.setOverrideEnabled(true)
         time.shiftVirtualTime(by: Double.random(in: -max...max))
         pushIfLockdown(reason: "dice roll")
@@ -176,7 +198,8 @@ struct HomeView: View {
         Section {
             VStack(alignment: .leading, spacing: DesignSystem.grid16) {
                 // Spoofed time — the hero readout, ticks second-by-second
-                // (or holds perfectly still in freeze mode).
+                // (or holds perfectly still in freeze mode). Style follows
+                // Settings ▸ Display (classic / big digits / compact).
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     let v = time.currentVirtualNow
                     VStack(alignment: .leading, spacing: DesignSystem.grid4) {
@@ -185,26 +208,48 @@ struct HomeView: View {
                             if isFrozen {
                                 StatusBadge(text: "Frozen", kind: .warning)
                             }
+                            if isRushing {
+                                StatusBadge(text: "Rush \(settings.rushSpeed.title)", kind: .warning)
+                            }
                         }
-                        Text(Self.readoutFormatter().string(from: v))
-                            .font(DesignSystem.clockReadout)
-                            .foregroundColor(overrideEnabled ? DesignSystem.accent : .secondary)
+                        if settings.clockStyle == .bigDigits {
+                            // Date above, then oversized digits.
+                            Text(Self.dateLineFormatter().string(from: v))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            Text(Self.readoutFormatter().string(from: v))
+                                .font(DesignSystem.heroClockReadout)
+                                .foregroundColor(overrideEnabled ? DesignSystem.accent : .secondary)
+                        } else {
+                            Text(Self.readoutFormatter().string(from: v))
+                                .font(settings.clockStyle == .compact
+                                      ? DesignSystem.compactClockReadout
+                                      : DesignSystem.clockReadout)
+                                .foregroundColor(overrideEnabled ? DesignSystem.accent : .secondary)
+                        }
+                        if settings.showSecondsBar {
+                            SecondsBar(progress: Double(
+                                Calendar.current.component(.second, from: v)) / 60.0)
+                                .padding(.top, 2)
+                        }
                     }
                 }
 
                 Divider()
 
                 // Actual reference time (real system clock).
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    let real = Date()
-                    VStack(alignment: .leading, spacing: DesignSystem.grid4) {
-                        MicroLabel(text: "ACTUAL REFERENCE TIME")
-                        Text(Self.readoutFormatter().string(from: real))
-                            .font(DesignSystem.subReadout)
+                if settings.showRealClock {
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        let real = Date()
+                        VStack(alignment: .leading, spacing: DesignSystem.grid4) {
+                            MicroLabel(text: "ACTUAL REFERENCE TIME")
+                            Text(Self.readoutFormatter().string(from: real))
+                                .font(DesignSystem.subReadout)
+                        }
                     }
-                }
 
-                Divider()
+                    Divider()
+                }
 
                 // Active offset = virtual − real.
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
@@ -235,6 +280,16 @@ struct HomeView: View {
                 ? "Freeze is on — the spoofed clock holds exactly at the set date in every engine mode (lockdownd pushes, NTP replies, VPN interception)."
                 : "The spoofed clock advances smoothly from its starting point using systemUptime, so it stays accurate across backgrounding. Turn on Freeze Time below to pin it at the set date.")
         }
+    }
+
+    private var isRushing: Bool { settings.timeRushEnabled && settings.rushSpeed != .normal }
+
+    /// Date-only line for the Big digits hero clock.
+    private static func dateLineFormatter() -> DateFormatter {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .none
+        return f
     }
 
     private var isFrozen: Bool { time.freezeEnabled }
@@ -382,6 +437,184 @@ struct HomeView: View {
                 })
     }
 
+    // MARK: Time Rush
+
+    private var timeRushSection: some View {
+        Section {
+            Toggle(isOn: rushBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Time Rush")
+                        .font(.body)
+                    Text(rushSubtitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .tint(DesignSystem.accent)
+            .disabled(!overrideEnabled)
+            .opacity(!overrideEnabled ? 0.55 : 1)
+
+            if settings.timeRushEnabled {
+                Picker("Speed", selection: rushSpeedBinding) {
+                    ForEach(TimeRushSpeed.allCases) { s in
+                        Text(s.title).tag(s)
+                    }
+                }
+                .tint(DesignSystem.accent)
+                Text(settings.rushSpeed.detail)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+
+                // Live "one real minute = X" translation.
+                let rate = settings.rushSpeed.rawValue
+                if rate != 1 {
+                    HStack {
+                        Text("One real minute")
+                        Spacer()
+                        Text(rushMinuteText(rate))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        } header: {
+            SectionHeader(title: "Time Rush")
+        } footer: {
+            SectionFooter(text: settings.timeRushEnabled
+                ? "The virtual clock runs at \(settings.rushSpeed.title) — readouts, NTP replies and lockdownd pushes all follow. Freeze still wins: pinned means pinned."
+                : "Run the clock faster, slower, frozen or backwards. One real minute becomes a chosen amount of virtual time.")
+        }
+    }
+
+    private var rushSubtitle: String {
+        guard settings.timeRushEnabled else { return "Run the clock at a custom speed" }
+        guard settings.rushSpeed != .normal else { return "On at 1× — pick another speed to feel it" }
+        return "Clock running at \(settings.rushSpeed.title)"
+    }
+
+    private var rushBinding: Binding<Bool> {
+        Binding(get: { settings.timeRushEnabled },
+                set: { on in
+                    settings.timeRushEnabled = on
+                    time.setTimeRushEnabled(on)
+                })
+    }
+
+    private var rushSpeedBinding: Binding<TimeRushSpeed> {
+        Binding(get: { settings.rushSpeed },
+                set: { s in
+                    settings.rushSpeed = s
+                    time.noteRushSpeedChanged()
+                })
+    }
+
+    /// What one real minute becomes at the given rate.
+    private func rushMinuteText(_ rate: Double) -> String {
+        let virtualSeconds = 60.0 * rate
+        switch virtualSeconds {
+        case ..<0:  return "runs \(Int(-virtualSeconds / 60)) min backwards"
+        case 0:     return "stands still"
+        case ..<60: return String(format: "%.0f s of virtual time", virtualSeconds)
+        case ..<3600: return String(format: "%.1f min of virtual time", virtualSeconds / 60)
+        default:    return String(format: "%.1f h of virtual time", virtualSeconds / 3600)
+        }
+    }
+
+    // MARK: Event scheduler
+
+    private var schedulerSection: some View {
+        Section {
+            Toggle(isOn: schedulerBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Event Scheduler")
+                        .font(.body)
+                    Text(schedulerSubtitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .tint(DesignSystem.accent)
+
+            if settings.schedulerEnabled {
+                ForEach(settings.scheduledEvents) { event in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(event.title)
+                            Text(Self.eventLine(event))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                        Menu {
+                            Button("Fire Now") {
+                                time.setOverrideEnabled(true)
+                                time.setCustomTime(Date(timeIntervalSince1970: event.fireEpoch))
+                            }
+                            Button(role: .destructive) {
+                                settings.scheduledEvents.removeAll { $0.id == event.id }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    settings.scheduledEvents.remove(atOffsets: offsets)
+                }
+
+                Button {
+                    showingEventEditor = true
+                } label: {
+                    Label("Add Scheduled Event", systemImage: "plus.circle")
+                }
+                .disabled(!overrideEnabled)
+                .opacity(!overrideEnabled ? 0.55 : 1)
+            }
+        } header: {
+            SectionHeader(title: "Event Scheduler")
+        } footer: {
+            SectionFooter(text: settings.schedulerEnabled
+                ? "Events fire when the VIRTUAL clock crosses their time — jump forward and a past event fires immediately. Each fires once, then leaves the list."
+                : "Schedule the clock to land on a moment: pick a virtual fire time, choose whether it moves the clock, plays a sound or pushes to the device.")
+        }
+    }
+
+    private var schedulerSubtitle: String {
+        guard settings.schedulerEnabled else { return "Make the clock hit moments on its own" }
+        let upcoming = settings.scheduledEvents
+            .filter { $0.fireEpoch > time.currentVirtualNow.timeIntervalSince1970 }
+            .min { $0.fireEpoch < $1.fireEpoch }
+        guard let next = upcoming else {
+            return settings.scheduledEvents.isEmpty ? "No events yet" : "All events fired"
+        }
+        let delta = next.fireEpoch - time.currentVirtualNow.timeIntervalSince1970
+        return "Next: \(next.title) in \(offsetString(delta))"
+    }
+
+    private var schedulerBinding: Binding<Bool> {
+        Binding(get: { settings.schedulerEnabled },
+                set: { on in
+                    settings.schedulerEnabled = on
+                    time.noteSchedulerStateChanged()
+                })
+    }
+
+    /// One-line description of a scheduled event for the row.
+    private static func eventLine(_ event: ScheduledEvent) -> String {
+        let f = DateFormatter()
+        f.dateFormat = SettingsStore.shared.use24Hour ? "MMM d, HH:mm" : "MMM d, h:mm a"
+        var actions: [String] = []
+        if event.movesClock { actions.append("moves clock") }
+        if event.pushesToDevice { actions.append("pushes") }
+        if event.soundsAlarm { actions.append("alarm") }
+        let suffix = actions.isEmpty ? "alarm only" : actions.joined(separator: " · ")
+        return "\(f.string(from: Date(timeIntervalSince1970: event.fireEpoch))) — \(suffix)"
+    }
+
     // MARK: Fun & games
 
     private var funSection: some View {
@@ -425,12 +658,32 @@ struct HomeView: View {
             .tint(Color.purple)
             .disabled(!overrideEnabled)
             .opacity(!overrideEnabled ? 0.55 : 1)
+
+            Button {
+                showingJumpEditor = true
+            } label: {
+                Label("Custom Jump Targets", systemImage: "bookmark")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .tint(DesignSystem.accent)
         } header: {
             SectionHeader(title: "Fun & Games")
         } footer: {
             SectionFooter(text: time.deepModeEnabled
                 ? "Deep Mode is on — the clock re-rolls every \(deepIntervalShort) and every engine follows it. Configure patterns, magnitude and interval in Settings."
-                : "Jump To lands the clock on famous moments; Dice Roll jumps a random ±\(settings.deepMagnitude.title) from now. Deep Mode keeps re-rolling the clock automatically — patterns and interval live in Settings.")
+                : "Jump To lands the clock on famous moments; Dice Roll jumps a random ±\(Self.diceMaxText(settings.diceMaxSeconds)) from now. Deep Mode keeps re-rolling the clock automatically — patterns and interval live in Settings.")
+        }
+    }
+
+    /// Dice size as human text for footers.
+    private static func diceMaxText(_ seconds: Int) -> String {
+        switch seconds {
+        case ..<60: return "\(seconds) s"
+        case ..<3600: return "\(seconds / 60) min"
+        case ..<86_400: return "\(seconds / 3600) h"
+        default: return "\(seconds / 86_400) d"
         }
     }
 
@@ -869,4 +1122,155 @@ struct LogConsoleSheet: View {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
+}
+
+/// Editor for the user's own jump targets: name + date/time wheel, saved to
+/// Settings and shown in the Jump To menu when "show in menu" is on.
+struct CustomJumpEditorSheet: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var picked = Date()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name (e.g. Birthday)", text: $title)
+                    DatePicker("Moment", selection: $picked)
+                } header: {
+                    SectionHeader(title: "New Jump Target")
+                } footer: {
+                    SectionFooter(text: "Saved jumps appear in the Jump To menu. Swipe a saved one to delete; the arrow jumps there now.")
+                }
+
+                Section {
+                    ForEach(settings.customJumps) { jump in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(jump.title)
+                                Text(Self.lineText(jump.epoch))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Spacer()
+                            Button {
+                                TimeManager.shared.setOverrideEnabled(true)
+                                TimeManager.shared.setCustomTime(Date(timeIntervalSince1970: jump.epoch))
+                            } label: {
+                                Image(systemName: "arrow.right.circle")
+                            }
+                            .buttonStyle(.borderless)
+                            .tint(DesignSystem.accent)
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                settings.customJumps.removeAll { $0.id == jump.id }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                } header: {
+                    SectionHeader(title: "Saved — \(settings.customJumps.count)")
+                }
+            }
+            .navigationTitle("Custom Jumps")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let trimmed = title.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        settings.customJumps.append(
+                            CustomJump(title: trimmed, epoch: picked.timeIntervalSince1970))
+                        title = ""
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private static func lineText(_ epoch: Double) -> String {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f.string(from: Date(timeIntervalSince1970: epoch))
+    }
+}
+
+/// Editor for scheduled events: pick the virtual fire moment, then what
+/// happens when it fires (move the clock, push to the device, alarm).
+struct ScheduledEventEditorSheet: View {
+    @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var time: TimeManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title = ""
+    @State private var firesAt = Date().addingTimeInterval(300)
+    @State private var movesClock = true
+    @State private var target = Date().addingTimeInterval(3600)
+    @State private var pushesToDevice = false
+    @State private var soundsAlarm = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Event name", text: $title)
+                    DatePicker("Fires at (virtual)", selection: $firesAt)
+                } header: {
+                    SectionHeader(title: "When")
+                } footer: {
+                    SectionFooter(text: "The event fires when the virtual clock crosses this moment. Jump the clock past it and it fires immediately.")
+                }
+
+                Section {
+                    Toggle("Move the clock", isOn: $movesClock)
+                        .tint(DesignSystem.accent)
+                    if movesClock {
+                        DatePicker("Clock lands on", selection: $target)
+                        Toggle("Push to device clock", isOn: $pushesToDevice)
+                            .tint(DesignSystem.accent)
+                    }
+                    Toggle("Play alarm", isOn: $soundsAlarm)
+                        .tint(DesignSystem.accent)
+                } header: {
+                    SectionHeader(title: "What Happens")
+                } footer: {
+                    SectionFooter(text: "Move the clock snaps it to the landing time. Push sends the new reading to the device via lockdownd (Lockdown mode). Alarm plays sound and haptic per Settings.")
+                }
+            }
+            .navigationTitle("Scheduled Event")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        settings.scheduledEvents.append(ScheduledEvent(
+                            title: title.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "Event \(settings.scheduledEvents.count + 1)"
+                                : title.trimmingCharacters(in: .whitespaces),
+                            fireEpoch: firesAt.timeIntervalSince1970,
+                            targetEpoch: target.timeIntervalSince1970,
+                            movesClock: movesClock,
+                            pushesToDevice: pushesToDevice,
+                            soundsAlarm: soundsAlarm))
+                        if !settings.schedulerEnabled {
+                            settings.schedulerEnabled = true
+                            time.noteSchedulerStateChanged()
+                        }
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
 }

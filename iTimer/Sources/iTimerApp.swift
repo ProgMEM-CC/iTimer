@@ -121,6 +121,14 @@ struct ContentView: View {
 ///     itimer://deep?on=1  /  itimer://deep  enable Deep Mode
 ///     itimer://deep?off=1                   disable Deep Mode
 ///     itimer://deep?step=1                  run one chaos step now
+///     itimer://speed?rate=2                 Time Rush at 2× (−60…60)
+///     itimer://speed?preset=turbo           named speed preset
+///     itimer://speed?off=1                  Time Rush off
+///     itimer://jump?epoch=… / ?date=…       jump (like set, logs as jump)
+///     itimer://jump?list=1                  list saved custom jumps
+///     itimer://schedule?add=…&date=…       schedule an event
+///     itimer://schedule?clear=1 / ?list=1   clear / list events
+///     itimer://alarm?style=haptic           drift alarm: off|haptic|sound
 ///     itimer://sync                          trigger a lockdownd push
 ///     itimer://freeze?on=1  /  itimer://freeze?off=1
 ///     itimer://reset                        clock back to real time
@@ -175,6 +183,110 @@ enum DeepLinkRouter {
                 time.deepStepNow()
             } else {
                 time.setDeepModeEnabled(true)
+            }
+
+        case "speed":
+            // itimer://speed?rate=2          set the rate directly (−60…60)
+            // itimer://speed?preset=turbo     named: frozen|half|normal|fast|turbo|ludicrous|backwards
+            // itimer://speed?off=1            Time Rush off
+            let s = SettingsStore.shared
+            if value("off") == "1" {
+                s.timeRushEnabled = false
+                time.setTimeRushEnabled(false)
+                log("Deep link: Time Rush off")
+            } else if let preset = value("preset"),
+                      let speed = TimeRushSpeed(presetName: preset) {
+                s.rushSpeed = speed
+                if !s.timeRushEnabled {
+                    s.timeRushEnabled = true
+                    time.setTimeRushEnabled(true)
+                } else {
+                    time.noteRushSpeedChanged()
+                }
+                log("Deep link: Time Rush \(speed.title)")
+            } else if let raw = value("rate").flatMap(Double.init),
+                      let speed = TimeRushSpeed(rawValue: raw) {
+                s.rushSpeed = speed
+                if !s.timeRushEnabled {
+                    s.timeRushEnabled = true
+                    time.setTimeRushEnabled(true)
+                } else {
+                    time.noteRushSpeedChanged()
+                }
+                log("Deep link: Time Rush \(speed.title)")
+            } else {
+                log("Deep link: speed needs ?rate=…, ?preset=… or ?off=1", failure: true)
+            }
+
+        case "jump":
+            // itimer://jump?epoch=…    land the clock on an epoch
+            // itimer://jump?date=…      ISO-8601 moment
+            // itimer://jump?list=1      list saved custom jumps to the log
+            if value("list") == "1" {
+                let jumps = SettingsStore.shared.customJumps
+                for jump in jumps {
+                    log("Deep link jump: \(jump.title) — epoch \(Int(jump.epoch))")
+                }
+                if jumps.isEmpty { log("Deep link jump: no saved jumps") }
+                return
+            }
+            if let epoch = value("epoch").flatMap(Double.init) {
+                time.setOverrideEnabled(true)
+                time.setCustomTime(Date(timeIntervalSince1970: epoch))
+                log("Deep link: jump to epoch \(epoch)")
+            } else if let iso = value("date"),
+                      let date = ISO8601DateFormatter().date(from: iso) {
+                time.setOverrideEnabled(true)
+                time.setCustomTime(date)
+                log("Deep link: jump to \(iso)")
+            } else {
+                log("Deep link: jump needs ?epoch=…, ?date=… or ?list=1", failure: true)
+            }
+
+        case "schedule":
+            // itimer://schedule?add=Title&date=2026-12-25T00:00:00Z&move=1&push=0&alarm=1
+            // itimer://schedule?clear=1     itimer://schedule?list=1
+            let s = SettingsStore.shared
+            if value("clear") == "1" {
+                s.scheduledEvents = []
+                log("Deep link: schedule cleared")
+                return
+            }
+            if value("list") == "1" {
+                for event in s.scheduledEvents {
+                    log("Deep link schedule: \(event.title) — fires \(Int(event.fireEpoch))")
+                }
+                if s.scheduledEvents.isEmpty { log("Deep link schedule: empty") }
+                return
+            }
+            guard let title = value("add"),
+                  let iso = value("date"),
+                  let fireDate = ISO8601DateFormatter().date(from: iso) else {
+                log("Deep link: schedule needs ?add=…&date=… (&clear=1 / &list=1)", failure: true)
+                return
+            }
+            let move = value("move") != "0"
+            let push = value("push") == "1"
+            let alarm = value("alarm") != "0"
+            s.scheduledEvents.append(ScheduledEvent(
+                title: title,
+                fireEpoch: fireDate.timeIntervalSince1970,
+                targetEpoch: fireDate.timeIntervalSince1970,
+                movesClock: move, pushesToDevice: push, soundsAlarm: alarm))
+            if !s.schedulerEnabled {
+                s.schedulerEnabled = true
+                time.noteSchedulerStateChanged()
+            }
+            log("Deep link: scheduled \"\(title)\" at \(iso)")
+
+        case "alarm":
+            // itimer://alarm?style=off|haptic|sound
+            if let raw = value("style"),
+               let style = DriftAlarmStyle(rawValue: raw) {
+                SettingsStore.shared.driftAlarmStyle = style
+                log("Deep link: drift alarm \(style.title)")
+            } else {
+                log("Deep link: alarm needs ?style=off|haptic|sound", failure: true)
             }
 
         case "freeze":

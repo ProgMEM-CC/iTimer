@@ -75,4 +75,54 @@ for bad in ["TODO", "FIXME", "XXX"]:
     if re.search(rf"\b{bad}\b", t):
         print(f"FAIL leftover marker {bad}"); fail += 1
 
+# 4. New feature wiring (Time Rush, scheduler, alarms, display, custom jumps).
+print("--- feature wiring ---")
+wiring = {
+    "iTimer/Sources/Core/SettingsStore.swift": [
+        "TimeRushSpeed", "ScheduledEvent", "DriftAlarmStyle", "AccentChoice",
+        "CustomJump", "ClockDisplayStyle", "timeRushEnabled", "scheduledEvents",
+        "driftAlarmStyle", "customJumps", "diceMaxSeconds", "showSecondsBar",
+        "showRealClock", "accentChoice",
+    ],
+    "iTimer/Sources/Core/TimeManager.swift": [
+        "effectiveRushRate", "setTimeRushEnabled", "noteRushSpeedChanged",
+        "noteSchedulerStateChanged", "processDueEvents", "fireDriftAlarm",
+        "setSpeed", "AudioServicesPlaySystemSound",
+    ],
+    "iTimer/Sources/UI/HomeView.swift": [
+        "timeRushSection", "schedulerSection", "rushBinding",
+        "SecondsBar", "CustomJumpEditorSheet", "ScheduledEventEditorSheet",
+        "diceMaxSeconds",
+    ],
+    "iTimer/Sources/UI/SettingsView.swift": [
+        "alarmsSection", "diceSection", "accentSection", "timeRushSettingsSection",
+        "AccentChoice.allCases", "itimer://speed", "itimer://schedule",
+    ],
+    "iTimer/Sources/iTimerApp.swift": [
+        'case "speed"', 'case "jump"', 'case "schedule"', 'case "alarm"',
+    ],
+    "iTimer/Sources/UI/DesignSystem.swift": [
+        "SecondsBar", "heroClockReadout", "accentChoice",
+    ],
+}
+for path, symbols in wiring.items():
+    text = pathlib.Path(path).read_text()
+    for sym in symbols:
+        ok = sym in text
+        print(("OK  " if ok else "FAIL missing ") + f"{sym} in {path}")
+        if not ok: fail += 1
+
+# 5. Icon pipeline: the redesigned generator must produce a real image.
+print("--- icon pipeline ---")
+icon = pathlib.Path("iTimer/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+if not icon.exists() or icon.stat().st_size < 10_000:
+    print("FAIL AppIcon.png missing or tiny"); fail += 1
+else:
+    print(f"OK  AppIcon.png {icon.stat().st_size} bytes")
+gen = pathlib.Path("Scripts/generate_icon.py").read_text()
+for sym in ["background(BG, BG_LIFT)", "ring_at(", "HAND_TAIL", "beacon dot"]:
+    ok = sym in gen
+    print(("OK  generator has " if ok else "FAIL generator missing ") + sym)
+    if not ok: fail += 1
+
 print("RESULT:", "PASS" if fail == 0 else f"{fail} FAILURES")

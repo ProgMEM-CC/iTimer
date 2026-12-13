@@ -39,11 +39,15 @@ struct SettingsView: View {
     var body: some View {
         Form {
             deepModeSection
+            timeRushSettingsSection
             importSection
             engineSection
             modeSpecificSections
             backgroundSection
+            alarmsSection
+            diceSection
             displaySection
+            accentSection
             automationSection
             dangerZoneSection
             aboutSection
@@ -769,11 +773,150 @@ struct SettingsView: View {
                 .tint(DesignSystem.accent)
             Toggle("Haptics on time actions", isOn: $settings.hapticsEnabled)
                 .tint(DesignSystem.accent)
+            Toggle("Seconds bar under the clock", isOn: $settings.showSecondsBar)
+                .tint(DesignSystem.accent)
+            Toggle("Show real reference clock", isOn: $settings.showRealClock)
+                .tint(DesignSystem.accent)
+            Picker("Hero clock style", selection: $settings.clockStyle) {
+                ForEach(ClockDisplayStyle.allCases) { s in
+                    Text(s.title).tag(s)
+                }
+            }
+            .tint(DesignSystem.accent)
+            Text(settings.clockStyle.detail)
+                .font(.footnote)
+                .foregroundColor(.secondary)
         } header: {
             SectionHeader(title: "Display & Feel")
         } footer: {
-            SectionFooter(text: "24-hour controls the big Clock readout. Haptics fire on apply, quick shifts, jumps and dice rolls.")
+            SectionFooter(text: "24-hour controls the big Clock readout. Haptics fire on apply, quick shifts, jumps and dice rolls. The seconds bar sweeps once per virtual minute.")
         }
+    }
+
+    // MARK: Accent picker
+
+    private var accentSection: some View {
+        Section {
+            Picker("App tint", selection: $settings.accentChoice) {
+                ForEach(AccentChoice.allCases) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            .tint(DesignSystem.accent)
+            HStack(spacing: DesignSystem.grid12) {
+                ForEach(AccentChoice.allCases) { choice in
+                    Circle()
+                        .fill(choice.color)
+                        .frame(width: 22, height: 22)
+                        .overlay(
+                            Circle().strokeBorder(
+                                settings.accentChoice == choice
+                                    ? Color.primary.opacity(0.6) : Color.clear,
+                                lineWidth: 2)
+                        )
+                        .onTapGesture { settings.accentChoice = choice }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+        } header: {
+            SectionHeader(title: "Accent Color")
+        } footer: {
+            SectionFooter(text: "Retints the whole app: hero clock, toggles, buttons and badges. All choices are system colors, so light and dark mode keep their contrast.")
+        }
+    }
+
+    // MARK: Alarms
+
+    private var alarmsSection: some View {
+        Section {
+            Picker("Drift alarm", selection: $settings.driftAlarmStyle) {
+                ForEach(DriftAlarmStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+            .tint(DesignSystem.accent)
+            Toggle("Haptic on scheduled events", isOn: $settings.eventHaptic)
+                .tint(DesignSystem.accent)
+            Toggle("Sound on scheduled events", isOn: $settings.schedulerSound)
+                .tint(DesignSystem.accent)
+        } header: {
+            SectionHeader(title: "Alarms & Feedback")
+        } footer: {
+            SectionFooter(text: "The drift alarm fires when the device clock snaps away from iTimer's virtual time by more than the drift threshold — at most once a minute per episode.")
+        }
+    }
+
+    // MARK: Dice & custom jumps
+
+    private var diceSection: some View {
+        Section {
+            Stepper(value: $settings.diceMaxSeconds, in: 60...86_400 * 7, step: 1_800) {
+                HStack {
+                    Text("Dice Roll size")
+                    Spacer()
+                    Text(Self.diceSizeText(settings.diceMaxSeconds))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            Toggle("Custom jumps in Jump To menu", isOn: $settings.customJumpsInMenu)
+                .tint(DesignSystem.accent)
+            LabeledRow(label: "Saved custom jumps", value: "\(settings.customJumps.count)")
+        } header: {
+            SectionHeader(title: "Dice & Custom Jumps")
+        } footer: {
+            SectionFooter(text: "Dice Roll jumps the clock by a random amount within the size chosen here. Manage saved jump targets from Clock ▸ Fun & Games ▸ Custom Jump Targets.")
+        }
+    }
+
+    private static func diceSizeText(_ seconds: Int) -> String {
+        switch seconds {
+        case ..<60: return "\(seconds) s"
+        case ..<3_600: return "\(seconds / 60) min"
+        case ..<86_400: return "\(seconds / 3_600) h"
+        default: return "\(seconds / 86_400) d"
+        }
+    }
+
+    // MARK: Time Rush
+
+    private var timeRushSettingsSection: some View {
+        Section {
+            Toggle("Time Rush enabled", isOn: rushSettingsBinding)
+                .tint(DesignSystem.accent)
+            if settings.timeRushEnabled {
+                Picker("Speed", selection: rushSpeedSettingsBinding) {
+                    ForEach(TimeRushSpeed.allCases) { s in
+                        Text(s.title).tag(s)
+                    }
+                }
+                .tint(DesignSystem.accent)
+                Text(settings.rushSpeed.detail)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        } header: {
+            SectionHeader(title: "Time Rush")
+        } footer: {
+            SectionFooter(text: "Time Rush runs the virtual clock at a custom speed — 60× turns one real minute into a virtual hour, backwards runs it in reverse. The Home tab has the same controls with a live translation.")
+        }
+    }
+
+    private var rushSettingsBinding: Binding<Bool> {
+        Binding(get: { settings.timeRushEnabled },
+                set: { on in
+                    settings.timeRushEnabled = on
+                    TimeManager.shared.setTimeRushEnabled(on)
+                })
+    }
+
+    private var rushSpeedSettingsBinding: Binding<TimeRushSpeed> {
+        Binding(get: { settings.rushSpeed },
+                set: { s in
+                    settings.rushSpeed = s
+                    TimeManager.shared.noteRushSpeedChanged()
+                })
     }
 
     // MARK: Automation (URL scheme)
@@ -798,7 +941,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Automation & Shortcuts")
         } footer: {
-            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://deep toggles the chaos engine; itimer://random?max=86400 is a one-shot dice jump.")
+            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://speed runs Time Rush; itimer://schedule adds virtual-time events; itimer://jump works like set but lists saved jumps with ?list=1.")
         }
     }
 
@@ -807,6 +950,15 @@ struct SettingsView: View {
     itimer://set?date=2026-12-25T10:00:00Z
     itimer://offset?seconds=3600
     itimer://random?max=86400
+    itimer://jump?epoch=946684800
+    itimer://jump?list=1
+    itimer://speed?rate=2
+    itimer://speed?preset=ludicrous
+    itimer://speed?off=1
+    itimer://schedule?add=Party&date=2026-12-31T23:50:00Z
+    itimer://schedule?list=1
+    itimer://schedule?clear=1
+    itimer://alarm?style=haptic
     itimer://deep          (on)
     itimer://deep?off=1    (off)
     itimer://deep?step=1   (one roll now)

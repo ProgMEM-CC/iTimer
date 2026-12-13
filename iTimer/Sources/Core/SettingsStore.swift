@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import SwiftUI
 
 /// The three sync engines, exactly as offered in Settings ▸ Routing & Sync Engine.
 enum EngineMode: String, Codable, CaseIterable, Identifiable {
@@ -238,6 +239,161 @@ enum NTPBindAddress: String, Codable, CaseIterable, Identifiable {
     var host: String { rawValue }
 }
 
+/// Time Rush speeds: what one real minute feels like on the virtual clock.
+/// `rate` is virtual seconds per real second.
+enum TimeRushSpeed: Double, Codable, CaseIterable, Identifiable {
+    case frozen    = 0.0
+    case half      = 0.5
+    case normal    = 1.0
+    case fast      = 2.0
+    case turbo     = 10.0
+    case ludicrous = 60.0
+    case backwards = -1.0
+
+    var id: Double { rawValue }
+
+    init?(presetName: String) {
+        switch presetName.lowercased() {
+        case "frozen":    self = .frozen
+        case "half":      self = .half
+        case "normal":    self = .normal
+        case "fast":      self = .fast
+        case "turbo":     self = .turbo
+        case "ludicrous": self = .ludicrous
+        case "backwards": self = .backwards
+        default:          return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .frozen:    return "Frozen — 0×"
+        case .half:      return "Slow — 0.5×"
+        case .normal:    return "Normal — 1×"
+        case .fast:      return "Fast — 2×"
+        case .turbo:     return "Turbo — 10×"
+        case .ludicrous: return "Ludicrous — 60×"
+        case .backwards: return "Backwards — −1×"
+        }
+    }
+
+    /// One-line description shown under the picker.
+    var detail: String {
+        switch self {
+        case .frozen:    return "The virtual clock stands still while the world moves on."
+        case .half:      return "One virtual minute per two real minutes."
+        case .normal:    return "Real time — Time Rush off."
+        case .fast:      return "Two virtual minutes per real minute."
+        case .turbo:     return "Ten virtual minutes per real minute."
+        case .ludicrous: return "One virtual hour per real minute."
+        case .backwards: return "The clock runs backwards at real speed."
+        }
+    }
+}
+
+/// A scheduled clock event. `fireEpoch` is in VIRTUAL time — when the
+/// virtual clock crosses it, iTimer snaps to `targetEpoch` and (optionally)
+/// pushes the new time to the device, plays the alarm and logs the hit.
+struct ScheduledEvent: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var title: String
+    /// When to fire, in virtual-clock seconds since 1970.
+    var fireEpoch: Double
+    /// Where the clock lands when it fires.
+    var targetEpoch: Double
+    /// Snap the clock to `targetEpoch` on fire; off means alarm only.
+    var movesClock: Bool
+    /// Push the new reading to the device clock over lockdownd.
+    var pushesToDevice: Bool
+    /// Play the alarm sound and haptic when it fires.
+    var soundsAlarm: Bool
+}
+
+/// What happens when a drift event trips the alarm.
+enum DriftAlarmStyle: String, Codable, CaseIterable, Identifiable {
+    case off
+    case haptic
+    case hapticAndSound
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off:            return "Off"
+        case .haptic:         return "Haptic"
+        case .hapticAndSound: return "Haptic + sound"
+        }
+    }
+}
+
+/// Theme accent choices. Every color is a system semantic color, so light
+/// and dark mode keep their contrast.
+enum AccentChoice: String, Codable, CaseIterable, Identifiable {
+    case orange, blue, green, pink, purple, teal, red, indigo, mint
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .orange: return "Clock orange"
+        case .blue:   return "Blue"
+        case .green:  return "Green"
+        case .pink:   return "Pink"
+        case .purple: return "Purple"
+        case .teal:   return "Teal"
+        case .red:    return "Red"
+        case .indigo: return "Indigo"
+        case .mint:   return "Mint"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .orange: return .orange
+        case .blue:   return .blue
+        case .green:  return .green
+        case .pink:   return .pink
+        case .purple: return .purple
+        case .teal:   return .teal
+        case .red:    return .red
+        case .indigo: return .indigo
+        case .mint:   return .mint
+        }
+    }
+}
+
+/// A user-defined jump target for the Jump To menu.
+struct CustomJump: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var title: String
+    var epoch: Double
+}
+
+/// How the hero clock readout renders its digits.
+enum ClockDisplayStyle: String, Codable, CaseIterable, Identifiable {
+    case classic
+    case bigDigits
+    case compact
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic:  return "Classic"
+        case .bigDigits: return "Big digits"
+        case .compact:  return "Compact"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .classic:  return "Date and time readout with the seconds bar below."
+        case .bigDigits: return "Oversized digits for the hero clock, date above."
+        case .compact:  return "Smaller readout so more of the page fits on screen."
+        }
+    }
+}
+
 enum SettingsStoreError: Error {
     case invalidPlist(String)
 }
@@ -348,6 +504,71 @@ final class SettingsStore: ObservableObject {
     @Published var hapticsEnabled: Bool {
         didSet { persist(hapticsEnabled, "itimer.hapticsEnabled") }
     }
+    /// Hero clock layout variant.
+    @Published var clockStyle: ClockDisplayStyle {
+        didSet { persist(clockStyle.rawValue, "itimer.clockStyle") }
+    }
+    /// Thin seconds progress bar under the hero clock.
+    @Published var showSecondsBar: Bool {
+        didSet { persist(showSecondsBar, "itimer.showSecondsBar") }
+    }
+    /// Show the "Actual Reference Time" line under the hero clock.
+    @Published var showRealClock: Bool {
+        didSet { persist(showRealClock, "itimer.showRealClock") }
+    }
+    /// App tint color, applied to every accent in both tabs.
+    @Published var accentChoice: AccentChoice {
+        didSet { persist(accentChoice.rawValue, "itimer.accentChoice") }
+    }
+
+    // MARK: Time Rush
+
+    /// Time Rush master switch: the virtual clock runs at `rushSpeed`
+    /// instead of real speed. Off means exactly 1×.
+    @Published var timeRushEnabled: Bool {
+        didSet { persist(timeRushEnabled, "itimer.timeRushEnabled") }
+    }
+    @Published var rushSpeed: TimeRushSpeed {
+        didSet { persist(rushSpeed.rawValue, "itimer.rushSpeed") }
+    }
+
+    // MARK: Event scheduler
+
+    @Published var schedulerEnabled: Bool {
+        didSet { persist(schedulerEnabled, "itimer.schedulerEnabled") }
+    }
+    /// Sound when a scheduled event fires.
+    @Published var schedulerSound: Bool {
+        didSet { persist(schedulerSound, "itimer.schedulerSound") }
+    }
+    @Published var scheduledEvents: [ScheduledEvent] {
+        didSet { persistEvents() }
+    }
+
+    // MARK: Alarms
+
+    /// Alarm when the device clock drifts from the virtual one.
+    @Published var driftAlarmStyle: DriftAlarmStyle {
+        didSet { persist(driftAlarmStyle.rawValue, "itimer.driftAlarmStyle") }
+    }
+    /// Vibrate when a scheduled event fires.
+    @Published var eventHaptic: Bool {
+        didSet { persist(eventHaptic, "itimer.eventHaptic") }
+    }
+
+    // MARK: Custom jumps & dice
+
+    @Published var customJumps: [CustomJump] {
+        didSet { persistJumps() }
+    }
+    /// Dice Roll jump size, in seconds; defaults to the Deep magnitude day.
+    @Published var diceMaxSeconds: Int {
+        didSet { persist(diceMaxSeconds, "itimer.diceMaxSeconds") }
+    }
+    /// Add every custom jump to the Jump To menu automatically.
+    @Published var customJumpsInMenu: Bool {
+        didSet { persist(customJumpsInMenu, "itimer.customJumpsInMenu") }
+    }
 
     // MARK: Domains
 
@@ -395,6 +616,30 @@ final class SettingsStore: ObservableObject {
         keepAliveMethod = KeepAliveMethod(rawValue: d.string(forKey: "itimer.keepAliveMethod") ?? "") ?? .silentAudio
         use24Hour       = (d.object(forKey: "itimer.use24Hour") as? Bool) ?? true
         hapticsEnabled  = (d.object(forKey: "itimer.hapticsEnabled") as? Bool) ?? true
+        clockStyle      = ClockDisplayStyle(rawValue: d.string(forKey: "itimer.clockStyle") ?? "") ?? .classic
+        showSecondsBar  = (d.object(forKey: "itimer.showSecondsBar") as? Bool) ?? true
+        showRealClock   = (d.object(forKey: "itimer.showRealClock") as? Bool) ?? true
+        accentChoice    = AccentChoice(rawValue: d.string(forKey: "itimer.accentChoice") ?? "") ?? .orange
+        timeRushEnabled = d.bool(forKey: "itimer.timeRushEnabled")
+        rushSpeed       = TimeRushSpeed(rawValue: d.double(forKey: "itimer.rushSpeed")) ?? .fast
+        schedulerEnabled = d.bool(forKey: "itimer.schedulerEnabled")
+        schedulerSound  = (d.object(forKey: "itimer.schedulerSound") as? Bool) ?? true
+        if let data = d.data(forKey: "itimer.scheduledEvents"),
+           let events = try? JSONDecoder().decode([ScheduledEvent].self, from: data) {
+            scheduledEvents = events
+        } else {
+            scheduledEvents = []
+        }
+        driftAlarmStyle = DriftAlarmStyle(rawValue: d.string(forKey: "itimer.driftAlarmStyle") ?? "") ?? .haptic
+        eventHaptic     = (d.object(forKey: "itimer.eventHaptic") as? Bool) ?? true
+        if let data = d.data(forKey: "itimer.customJumps"),
+           let jumps = try? JSONDecoder().decode([CustomJump].self, from: data) {
+            customJumps = jumps
+        } else {
+            customJumps = []
+        }
+        diceMaxSeconds  = d.object(forKey: "itimer.diceMaxSeconds") as? Int ?? 86_400
+        customJumpsInMenu = (d.object(forKey: "itimer.customJumpsInMenu") as? Bool) ?? true
         if let raw = d.stringArray(forKey: "itimer.ntpDomains"), !raw.isEmpty {
             ntpDomains = raw
         } else {
@@ -425,6 +670,16 @@ final class SettingsStore: ObservableObject {
     private func persist(_ value: Double, _ key: String) { SharedStore.defaults.set(value, forKey: key) }
     private func persist(_ value: Bool,  _ key: String) { SharedStore.defaults.set(value, forKey: key) }
     private func persist(_ value: Int,   _ key: String) { SharedStore.defaults.set(value, forKey: key) }
+    private func persistEvents() {
+        if let data = try? JSONEncoder().encode(scheduledEvents) {
+            SharedStore.defaults.set(data, forKey: "itimer.scheduledEvents")
+        }
+    }
+    private func persistJumps() {
+        if let data = try? JSONEncoder().encode(customJumps) {
+            SharedStore.defaults.set(data, forKey: "itimer.customJumps")
+        }
+    }
     private func persistDomains() {
         SharedStore.defaults.set(ntpDomains, forKey: "itimer.ntpDomains")
     }
@@ -463,6 +718,20 @@ final class SettingsStore: ObservableObject {
         keepAliveMethod = .silentAudio
         use24Hour = true
         hapticsEnabled = true
+        clockStyle = .classic
+        showSecondsBar = true
+        showRealClock = true
+        accentChoice = .orange
+        timeRushEnabled = false
+        rushSpeed = .fast
+        schedulerEnabled = false
+        schedulerSound = true
+        scheduledEvents = []
+        driftAlarmStyle = .haptic
+        eventHaptic = true
+        customJumps = []
+        diceMaxSeconds = 86_400
+        customJumpsInMenu = true
         ntpDomains = Self.defaultDomains
         SharedStore.appendSyncLog(.init(date: Date(), channel: .system, outcome: .info,
                                         message: "All settings reset to defaults"))

@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import AudioToolbox
 
 /// The live-advancing (or frozen) virtual clock.
 ///
@@ -14,8 +15,8 @@ import UIKit
 /// locked, so the virtual clock advances smoothly across backgrounding with no
 /// accumulation error and no dependency on wall-clock time (which iOS's `timed`
 /// daemon may snap back at any moment). A `DispatchSourceTimer` drives
-/// per-second publishes for the UI; `TimelineView` additionally re-renders
-/// text under the user's finger. Drift detection compares the *real* system
+/// per-second publishes for the UI; `TimelineView` re-renders text under the
+/// user's finger on top of that. Drift detection compares the *real* system
 /// wall clock against the virtual one so `LockdownSyncEngine` can push a
 /// correction over lockdownd when iOS snaps back.
 ///
@@ -94,18 +95,24 @@ final class TimeManager: ObservableObject {
         overrideEnabled = SharedStore.isTimeOverrideEnabled()
         let frozen = SharedStore.isFreezeTimeEnabled()
         freezeEnabled = frozen
-        box = AnchorBox(epoch: targetEpoch, uptime: anchorUptime, frozen: frozen)
+        let settings = SettingsStore.shared
+        // Time Rush rate restored at launch; 1.0 when the feature is off.
+        effectiveRushRate = settings.timeRushEnabled ? settings.rushSpeed.rawValue : 1.0
+        box = AnchorBox(epoch: targetEpoch, uptime: anchorUptime, frozen: frozen,
+                        speed: effectiveRushRate)
         if anchor == nil {
             SharedStore.saveAnchor(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
         }
         virtualNow = Self.computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime,
-                                            frozen: frozen)
-        let settings = SettingsStore.shared
+                                            frozen: frozen, speed: effectiveRushRate)
         deepModeEnabled = settings.deepModeEnabled
         if deepModeEnabled, overrideEnabled, !frozen {
             startDeepTimer()
         }
         startTimers()
+        if settings.schedulerEnabled {
+            scheduleNextSchedulerTick()
+        }
     }
 
     deinit {
@@ -120,24 +127,27 @@ final class TimeManager: ObservableObject {
     // virtual clock can be read from any execution context (NTP reply path,
     // packet-tunnel bridging, sync engine) without hopping to the main actor.
 
-    /// Lock-protected copy of the anchor + freeze flag, readable from any
-    /// thread. `@unchecked Sendable` is sound: every access holds `lock`.
+    /// Lock-protected copy of the anchor + freeze flag + clock speed,
+    /// readable from any thread. `@unchecked Sendable` is sound: every
+    /// access holds `lock`.
     private final class AnchorBox: @unchecked Sendable {
         private let lock = NSLock()
         private var epoch: Double
         private var uptime: Double
         private var frozen: Bool
+        private var speed: Double
 
-        init(epoch: Double, uptime: Double, frozen: Bool) {
+        init(epoch: Double, uptime: Double, frozen: Bool, speed: Double = 1.0) {
             self.epoch = epoch
             self.uptime = uptime
             self.frozen = frozen
+            self.speed = speed
         }
 
-        func get() -> (epoch: Double, uptime: Double, frozen: Bool) {
+        func get() -> (epoch: Double, uptime: Double, frozen: Bool, speed: Double) {
             lock.lock()
             defer { lock.unlock() }
-            return (epoch, uptime, frozen)
+            return (epoch, uptime, frozen, speed)
         }
 
         func set(epoch: Double, uptime: Double) {
@@ -152,6 +162,12 @@ final class TimeManager: ObservableObject {
             defer { lock.unlock() }
             self.frozen = frozen
         }
+
+        func setSpeed(_ speed: Double) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.speed = speed
+        }
     }
 
     private let box: AnchorBox
@@ -161,14 +177,19 @@ final class TimeManager: ObservableObject {
         return Date(timeIntervalSince1970: targetEpoch + (uptime - anchorUptime))
     }
 
-    /// Frozen variant: the clock reads exactly `targetEpoch`, always.
+    /// Frozen variant: the clock reads exactly `targetEpoch`, always. With a
+    /// speed other than 1, elapsed real time scales by `speed` — Time Rush.
     nonisolated static func computeVirtualNow(targetEpoch: Double,
                                               anchorUptime: Double,
-                                              frozen: Bool) -> Date {
-        if frozen {
-            return Date(timeIntervalSince1970: targetEpoch)
+                                              frozen: Bool,
+                                              speed: Double = 1.0) -> Date {
+        if frozen || speed == 1.0 {
+            // Frozen pins the instant; speed 1 takes the fast path.
+            if frozen { return Date(timeIntervalSince1970: targetEpoch) }
+            return computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
         }
-        return computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
+        let uptime = ProcessInfo.processInfo.systemUptime
+        return Date(timeIntervalSince1970: targetEpoch + speed * (uptime - anchorUptime))
     }
 
     /// Thread-safe copy of the current anchor.
@@ -182,10 +203,16 @@ final class TimeManager: ObservableObject {
         box.get().frozen
     }
 
+    /// Thread-safe clock speed (1.0 unless Time Rush is on).
+    nonisolated var currentSpeed: Double {
+        box.get().speed
+    }
+
     /// The live virtual clock, callable from any thread. Frozen → constant.
     nonisolated var currentVirtualNow: Date {
         let s = box.get()
-        return Self.computeVirtualNow(targetEpoch: s.epoch, anchorUptime: s.uptime, frozen: s.frozen)
+        return Self.computeVirtualNow(targetEpoch: s.epoch, anchorUptime: s.uptime,
+                                      frozen: s.frozen, speed: s.speed)
     }
 
     /// Offset between virtual clock and real wall clock (seconds).
@@ -225,8 +252,54 @@ final class TimeManager: ObservableObject {
         SharedStore.saveAnchor(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
         publishAnchorSnapshot()
         virtualNow = Self.computeVirtualNow(targetEpoch: targetEpoch, anchorUptime: anchorUptime,
-                                            frozen: freezeEnabled)
+                                            frozen: freezeEnabled, speed: effectiveRushRate)
         systemDrift = 0
+        // A new anchor moves the virtual "now"; the scheduler may fire sooner.
+        if SettingsStore.shared.schedulerEnabled { scheduleNextSchedulerTick() }
+    }
+
+    // MARK: Time Rush
+
+    /// The rate currently in effect (1.0 whenever Time Rush is off). Stored
+    /// here because the nonisolated clock math cannot touch MainActor state.
+    private(set) var effectiveRushRate: Double
+
+    /// Turn Time Rush on/off. Turning it on re-anchors at the current reading
+    /// so the clock does not jump; turning it off re-anchors at 1× from the
+    /// current virtual instant.
+    func setTimeRushEnabled(_ on: Bool) {
+        let newRate: Double = on ? SettingsStore.shared.rushSpeed.rawValue : 1.0
+        applyRushRate(newRate, logMessage: on
+            ? "Time Rush on at \(SettingsStore.shared.rushSpeed.title)"
+            : "Time Rush off — clock back to real speed")
+        if on { setOverrideIfNeeded() }
+    }
+
+    /// Settings changed the speed while Time Rush is on — swap the rate
+    /// without moving the current reading.
+    func noteRushSpeedChanged() {
+        guard SettingsStore.shared.timeRushEnabled else { return }
+        applyRushRate(SettingsStore.shared.rushSpeed.rawValue,
+                      logMessage: "Time Rush speed: \(SettingsStore.shared.rushSpeed.title)")
+    }
+
+    private func applyRushRate(_ rate: Double, logMessage: String) {
+        guard effectiveRushRate != rate else { return }
+        // Re-anchor so the reading this instant is preserved, then the clock
+        // advances at the new rate from here.
+        let current = currentVirtualNow
+        effectiveRushRate = rate
+        box.setSpeed(rate)
+        targetEpoch = current.timeIntervalSince1970
+        anchorUptime = ProcessInfo.processInfo.systemUptime
+        SharedStore.saveAnchor(targetEpoch: targetEpoch, anchorUptime: anchorUptime)
+        publishAnchorSnapshot()
+        SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .system, outcome: .info,
+                                               message: logMessage))
+    }
+
+    private func setOverrideIfNeeded() {
+        if !overrideEnabled { setOverrideEnabled(true) }
     }
 
     // MARK: Freeze mode
@@ -471,11 +544,120 @@ final class TimeManager: ObservableObject {
         // Fire when |drift| exceeds the threshold; the sync engine observes
         // `lastDriftEvent` and performs the lockdownd SetValue push.
         if abs(drift) > threshold {
-            lastDriftEvent = DriftEvent(detectedAt: Date(),
+            // Drift alarm — but never more than once per minute per event.
+            let now = Date()
+            if let last = lastDriftAlarmAt, now.timeIntervalSince(last) < 60 {
+                // already alarmed for this episode
+            } else {
+                lastDriftAlarmAt = now
+                fireDriftAlarm(amount: drift)
+            }
+            lastDriftEvent = DriftEvent(detectedAt: now,
                                         amount: drift,
                                         corrected: false)
             if autoSync {
                 LockdownSyncEngine.shared.handleDriftEvent(drift: drift)
+            }
+        } else {
+            // Back inside the threshold — the next crossing alarms again.
+            lastDriftAlarmAt = nil
+        }
+    }
+
+    /// When the current drift episode last alarmed (nil = none active).
+    private var lastDriftAlarmAt: Date?
+
+    /// Fires the configured drift alarm: haptic and/or sound.
+    private func fireDriftAlarm(amount: Double) {
+        let style = SettingsStore.shared.driftAlarmStyle
+        guard style != .off else { return }
+        let seconds = Int(abs(amount))
+        SharedStore.appendSyncLog(SyncLogEntry(date: Date(), channel: .drift, outcome: .info,
+                                               message: "Drift alarm: clock off by \(seconds) s"))
+        if style == .haptic || style == .hapticAndSound {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+        if style == .hapticAndSound {
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            AudioServicesPlaySystemSound(1013)   // "Tink" — short, unmistakable
+        }
+    }
+
+    // MARK: Event scheduler
+
+    /// Timer that wakes when the next scheduled event is due (in virtual
+    /// time). Nil when the scheduler is off or nothing is scheduled.
+    private var schedulerTimer: DispatchSourceTimer?
+
+    /// The scheduler checks due events every second while enabled; each due
+    /// event fires exactly once (consumed by removal from the list).
+    private func scheduleNextSchedulerTick() {
+        schedulerTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.itimer.scheduler"))
+        t.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                self.processDueEvents()
+            }
+        }
+        t.resume()
+        schedulerTimer = t
+    }
+
+    private func stopScheduler() {
+        schedulerTimer?.cancel()
+        schedulerTimer = nil
+    }
+
+    /// Settings flipped the scheduler toggle — start or stop the 1 s check.
+    func noteSchedulerStateChanged() {
+        if SettingsStore.shared.schedulerEnabled {
+            scheduleNextSchedulerTick()
+        } else {
+            stopScheduler()
+        }
+    }
+
+    /// One scheduler pass: fire every event whose virtual moment arrived.
+    private func processDueEvents() {
+        let settings = SettingsStore.shared
+        guard settings.schedulerEnabled else {
+            stopScheduler()
+            return
+        }
+        let now = currentVirtualNow.timeIntervalSince1970
+        let due = settings.scheduledEvents.filter { $0.fireEpoch <= now }
+        guard !due.isEmpty else { return }
+
+        var remaining = settings.scheduledEvents
+        for event in due {
+            remaining.removeAll { $0.id == event.id }
+            fireEvent(event)
+        }
+        settings.scheduledEvents = remaining
+    }
+
+    /// Fires one scheduled event: snaps the clock if asked, pushes it to the
+    /// device when the engine is lockdown, sounds the alarm, logs the hit.
+    private func fireEvent(_ event: ScheduledEvent) {
+        SharedStore.appendSyncLog(SyncLogEntry(
+            date: Date(), channel: .system, outcome: .success,
+            message: "Scheduled event fired: \(event.title)"))
+        if event.soundsAlarm, SettingsStore.shared.schedulerSound {
+            AudioServicesPlaySystemSound(1005)   // "Alarm" — short clock chime
+        }
+        if event.soundsAlarm, SettingsStore.shared.eventHaptic {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        guard event.movesClock else { return }
+        setOverrideIfNeeded()
+        setCustomTime(Date(timeIntervalSince1970: event.targetEpoch))
+        if event.pushesToDevice, SettingsStore.shared.engineMode == .lockdownPairing {
+            let epoch = currentVirtualNow.timeIntervalSince1970
+            let reason = "scheduled event: \(event.title)"
+            Task { @MainActor in
+                await LockdownSyncEngine.shared.push(epoch: epoch, reason: reason)
             }
         }
     }
