@@ -34,11 +34,18 @@ final class LocalhostRulesServer: ObservableObject {
         do {
             let params = NWParameters.tcp
             // Loopback-only: the document is for THIS phone's Clash.
-            params.requiredLocalEndpoint = NWEndpoint.host(host: "127.0.0.1", port: Self.port)
+            if let loopback = IPv4Address("127.0.0.1") {
+                params.requiredLocalEndpoint =
+                    NWEndpoint.hostPort(host: .ipv4(loopback), port: Self.port)
+            }
             params.allowLocalEndpointReuse = true
             let l = try NWListener(using: params)
             l.newConnectionHandler = { [weak self] conn in
-                self?.handle(conn)
+                // NW delivers on the server queue; hop to the main actor
+                // where the shared-state reads live.
+                Task { @MainActor in
+                    self?.handle(conn)
+                }
             }
             l.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
