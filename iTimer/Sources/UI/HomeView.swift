@@ -832,15 +832,15 @@ struct HomeView: View {
                 }
             }
 
-            // Pairing status — both records plus the active route
+            // Pairing status — which records exist (the route picks itself)
             HStack {
-                Text("Pairing method")
+                Text("Pairing")
                 Spacer()
-                if settings.engineMode == .lockdownPairing {
-                    StatusBadge(text: settings.pairingMethod.title, kind: .neutral)
-                } else if pairing.record != nil || pairing.rpRecord != nil {
-                    StatusBadge(text: "Record present", kind: .positive)
-                } else {
+                if pairing.rpRecord != nil {
+                    StatusBadge(text: "Self-Paired · RSD", kind: .positive)
+                } else if pairing.record != nil {
+                    StatusBadge(text: "File · Tunnel", kind: .positive)
+                } else if pairing.rpRecord == nil && pairing.record == nil {
                     StatusBadge(text: "None", kind: .neutral)
                 }
             }

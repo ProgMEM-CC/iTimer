@@ -2,45 +2,6 @@ import Foundation
 import Combine
 import SwiftUI
 
-/// Which lockdown route the sync engine takes. `pairingFile` is the classic
-/// computer-imported lockdownd record (works on every iOS, 16 through 27);
-/// `selfPair` is the iOS 27 RemotePairing route where the phone pairs with
-/// iTimer itself and pushes travel the phone's own RSD TLS-PSK tunnel.
-///
-/// The picker grays `selfPair` out below iOS 27 (the phone's remotepairing
-/// listener does not exist there), but `pairingFile` stays selectable on 27
-/// so users who already have a computer pairing record can keep using it.
-enum PairingMethod: String, Codable, CaseIterable, Identifiable {
-    case pairingFile = "file"
-    case selfPair    = "self"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .pairingFile: return "Pairing File (computer)"
-        case .selfPair:    return "Self Pair (this iPhone)"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .pairingFile:
-            return "lockdownd over the VPN tunnel with an imported pairing file — iOS 16-27"
-        case .selfPair:
-            return "iOS 27 RemotePairing — the phone pairs with iTimer; pushes go over its own RSD tunnel"
-        }
-    }
-
-    /// Minimum iOS that can run this route.
-    var requirediOS: Int {
-        switch self {
-        case .pairingFile: return 16
-        case .selfPair:    return 27
-        }
-    }
-}
-
 /// The three sync engines, exactly as offered in Settings ▸ Routing & Sync Engine.
 enum EngineMode: String, Codable, CaseIterable, Identifiable {
     case lockdownPairing = "lockdown"
@@ -448,11 +409,6 @@ final class SettingsStore: ObservableObject {
     @Published var engineMode: EngineMode {
         didSet { persist(engineMode.rawValue, "itimer.engineMode") }
     }
-    /// Which lockdown route pushes take: iOS 27 self-pairing (RSD) or the
-    /// classic pairing file over the tunnel. Selectable per user request.
-    @Published var pairingMethod: PairingMethod {
-        didSet { persist(pairingMethod.rawValue, "itimer.pairingMethod") }
-    }
     @Published var driftThreshold: Double {
         didSet { persist(driftThreshold, "itimer.driftThreshold") }
     }
@@ -536,6 +492,16 @@ final class SettingsStore: ObservableObject {
     }
     @Published var keepAliveMethod: KeepAliveMethod {
         didSet { persist(keepAliveMethod.rawValue, "itimer.keepAliveMethod") }
+    }
+
+    // MARK: Localhost rules server
+
+    /// Serve the Clash override YAML at http://127.0.0.1:9280/itimer-rules.yaml
+    /// so Clash's own "Import from URL" can pull iTimer's rules with no
+    /// hand-editing. ON by default — starting a loopback listener is free
+    /// and the URL is only useful when the server is actually up.
+    @Published var localhostRulesEnabled: Bool {
+        didSet { persist(localhostRulesEnabled, "itimer.localhostRulesEnabled") }
     }
 
     // MARK: Display & feel
@@ -641,11 +607,6 @@ final class SettingsStore: ObservableObject {
     private init() {
         let d = SharedStore.defaults
         engineMode       = EngineMode(rawValue: d.string(forKey: "itimer.engineMode") ?? "") ?? .lockdownPairing
-        // Self-pairing needs iOS 27; fall back to the pairing-file route on
-        // older systems (also the default on 27 until the user self-pairs).
-        let storedMethod = PairingMethod(rawValue: d.string(forKey: "itimer.pairingMethod") ?? "") ?? .pairingFile
-        pairingMethod    = (storedMethod == .selfPair && !Self.supportsSelfPairing)
-            ? .pairingFile : storedMethod
         driftThreshold   = d.object(forKey: "itimer.driftThreshold") as? Double ?? 1.5
         autoSyncOnDrift  = d.object(forKey: "itimer.autoSyncOnDrift") as? Bool ?? true
         deepModeEnabled  = d.bool(forKey: "itimer.deepModeEnabled")    // OFF by default
@@ -667,6 +628,7 @@ final class SettingsStore: ObservableObject {
         interceptorEnabled = d.bool(forKey: "itimer.interceptorEnabled")
         tunnelMTU        = d.object(forKey: "itimer.tunnelMTU") as? Int ?? 1400
         backgroundRunEnabled = d.bool(forKey: "itimer.backgroundRunEnabled") // OFF by default
+        localhostRulesEnabled = (d.object(forKey: "itimer.localhostRulesEnabled") as? Bool) ?? true
         keepAliveMethod = KeepAliveMethod(rawValue: d.string(forKey: "itimer.keepAliveMethod") ?? "") ?? .silentAudio
         use24Hour       = (d.object(forKey: "itimer.use24Hour") as? Bool) ?? true
         hapticsEnabled  = (d.object(forKey: "itimer.hapticsEnabled") as? Bool) ?? true
@@ -763,7 +725,6 @@ final class SettingsStore: ObservableObject {
     /// also stop engines.
     func resetAllSettings() {
         engineMode = .lockdownPairing
-        pairingMethod = .pairingFile
         driftThreshold = 1.5
         autoSyncOnDrift = true
         deepModeEnabled = false
@@ -782,6 +743,7 @@ final class SettingsStore: ObservableObject {
         ntpBind = .loopback
         ntpStratum = 1
         interceptorEnabled = false
+        localhostRulesEnabled = true
         tunnelMTU = 1400
         backgroundRunEnabled = false
         keepAliveMethod = .silentAudio

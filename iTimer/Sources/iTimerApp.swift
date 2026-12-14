@@ -70,6 +70,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Keep the interface upright and simple, like the Clock app.
         UIApplication.shared.isIdleTimerDisabled = false
+        // Localhost rules server: up at launch unless the user turned it off,
+        // so Clash's "Import from URL" works whenever it is opened.
+        if SettingsStore.shared.localhostRulesEnabled {
+            LocalhostRulesServer.shared.start()
+        }
         return true
     }
 }
@@ -133,8 +138,7 @@ struct ContentView: View {
 ///     itimer://schedule?clear=1 / ?list=1   clear / list events
 ///     itimer://alarm?style=haptic           drift alarm: off|haptic|sound
 ///     itimer://pair                          self-pair (iOS 27)
-///     itimer://pair?method=self|file        switch Pairing Method
-///     itimer://pair?status=1                report method + records
+///     itimer://pair?status=1                 report records + active route
 ///     itimer://sync                          trigger a lockdownd push
 ///     itimer://freeze?on=1  /  itimer://freeze?off=1
 ///     itimer://reset                        clock back to real time
@@ -305,21 +309,17 @@ enum DeepLinkRouter {
 
         case "pair":
             // itimer://pair                      start self-pairing (iOS 27)
-            // itimer://pair?method=self|file     switch the Pairing Method
-            // itimer://pair?status=1              report method + records
+            // itimer://pair?status=1              report records + active route
             let s = SettingsStore.shared
-            if let method = value("method"), let m = PairingMethod(rawValue: method) {
-                guard m != .selfPair || SettingsStore.supportsSelfPairing else {
-                    log("Deep link: Self Pair needs iOS 27 (this device: \(SettingsStore.osVersionLabel))", failure: true)
-                    return
-                }
-                s.pairingMethod = m
-                log("Deep link: pairing method \(m.title)")
+            if let method = value("method") {
+                log("Deep link: pair?method is gone — pushes now route automatically by whichever credential exists (self-pair record wins, then the imported file)", failure: true)
                 return
             }
             if value("status") == "1" {
                 let p = PairingStore.shared
-                log("Deep link pair: method \(s.pairingMethod.title) · file record \(p.record != nil) · self-pair record \(p.rpRecord != nil)")
+                let route = p.rpRecord != nil ? "RSD tunnel (self-pair record)"
+                    : (p.record != nil ? "VPN tunnel (pairing file)" : "none")
+                log("Deep link pair: route \(route) · file record \(p.record != nil) · self-pair record \(p.rpRecord != nil)")
                 return
             }
             guard SettingsStore.supportsSelfPairing else {
@@ -327,7 +327,6 @@ enum DeepLinkRouter {
                 return
             }
             s.engineMode = .lockdownPairing
-            s.pairingMethod = .selfPair
             Task { @MainActor in
                 do {
                     _ = try await SelfPairingController.shared.startPairing()

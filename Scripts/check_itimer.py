@@ -120,13 +120,11 @@ checks = [
     ("iTimer/Sources/UI/SettingsView.swift", "dangerZoneSection"),
     ("iTimer/Sources/Core/SettingsStore.swift", "resetAllSettings"),
     ("iTimer/Sources/Core/SettingsStore.swift", "use24Hour"),
-    # Pairing Method dropdown (Self Pair vs Pairing File) + iOS 27 gating.
-    ("iTimer/Sources/Core/SettingsStore.swift", "enum PairingMethod"),
+    # Pairing route auto-selection: RP record -> RSD, classic file -> tunnel.
     ("iTimer/Sources/Core/SettingsStore.swift", "supportsSelfPairing"),
-    ("iTimer/Sources/Core/SettingsStore.swift", "pairingMethod"),
-    ("iTimer/Sources/UI/SettingsView.swift", "pairingMethodBinding"),
-    ("iTimer/Sources/UI/SettingsView.swift", "Pairing Method"),
-    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "settings.pairingMethod == .selfPair"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Lockdown Push Route"),
+    ("iTimer/Sources/UI/SettingsView.swift", "activeRouteLabel"),
+    ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "PairingStore.shared.rpRecord != nil"),
     ("iTimer/Sources/Engine/LockdownSyncEngine.swift", "pushClassic"),
     ("iTimer/Sources/Engine/SelfPairingController.swift", "beginBackgroundTask"),
     ("iTimer/Sources/Engine/SelfPairingController.swift", "Developer Mode"),
@@ -151,6 +149,19 @@ checks = [
     ("iTimer/Sources/UI/SettingsView.swift", "Resume Chaos"),
     ("Scripts/run_tests.sh", "test_backoff_and_coalescing"),
     (".github/workflows/build-ipa.yml", "run_tests.sh"),
+    # Pairing Method removed: auto-route by credential; comment-free
+    # snippets with outbound/action; Localhost Rules server; Clash TUN
+    # manual-entry fields.
+    ("iTimer/Sources/UI/SettingsView.swift", "Lockdown Push Route"),
+    ("iTimer/Sources/Engine/RoutingSnippet.swift", '"outbound": "direct"'),
+    ("iTimer/Sources/Engine/RoutingSnippet.swift", "clashTUNFields"),
+    ("iTimer/Sources/Engine/RoutingSnippet.swift", "clashOverrideYAML"),
+    ("iTimer/Sources/Engine/LocalhostRulesServer.swift", "NWListener"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Copy Import URL"),
+    ("iTimer/Sources/UI/SettingsView.swift", "Manual Entry Fields"),
+    ("iTimer/Sources/Core/SettingsStore.swift", "localhostRulesEnabled"),
+    ("iTimer/Sources/iTimerApp.swift", "LocalhostRulesServer.shared.start()"),
+    ("Scripts/run_tests.sh", "test_snippets_and_localhost"),
     # iOS 16 floor: no two-parameter onChange anywhere (that form is iOS 17+).
 ]
 for rel, needle in checks:

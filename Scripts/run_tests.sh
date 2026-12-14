@@ -15,6 +15,9 @@ python3 "$ROOT/Scripts/check_itimer.py" || fail=1
 echo "==> Behavioral tests (backoff, coalescing, deep-mode pause)"
 python3 "$ROOT/Scripts/test_backoff_and_coalescing.py" || fail=1
 
+echo "==> Config snippets + Localhost Rules server tests"
+python3 "$ROOT/Scripts/test_snippets_and_localhost.py" || fail=1
+
 echo "==> Feature audit (epoch constants, wiring)"
 python3 "$ROOT/Scripts/audit_features.py" || fail=1
 

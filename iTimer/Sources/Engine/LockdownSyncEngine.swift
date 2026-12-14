@@ -174,27 +174,24 @@ final class LockdownSyncEngine: ObservableObject {
         guard settings.engineMode == .lockdownPairing else { return false }
 
         var ok = false
-        // Route 1: Self Pair (iOS 27 RemotePairing). Only taken when the user
-        // explicitly chose it in Settings AND an RP record exists; on iOS 27
-        // the pairing-file route below stays fully usable as well.
-        if settings.pairingMethod == .selfPair {
-            guard PairingStore.shared.rpRecord != nil else {
-                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                                message: "Sync skipped — Pairing Method is Self Pair but this iPhone is not self-paired yet"))
-                return false
-            }
+        // Automatic routing — no Pairing Method setting anywhere: whatever
+        // credential exists decides the route. An RP record (self-paired on
+        // iOS 27 or an imported RP-format file) pushes over the phone's own
+        // RSD listener; a classic computer record pushes over the VPN tunnel.
+        // RP wins when both exist because it needs no tunnel and no VPN.
+        if PairingStore.shared.rpRecord != nil {
             ok = await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch, silent: silent)
         } else if let record = PairingStore.shared.record {
-            // Route 2: Pairing File — classic lockdownd over the VPN tunnel.
             ok = await pushClassic(record: record, reason: reason,
                                    explicitEpoch: explicitEpoch, silent: silent)
-        } else if PairingStore.shared.rpRecord != nil {
-            // No classic record, but an imported RP pairing file exists —
-            // it can only push over the RSD route.
-            ok = await pushOverRSD(reason: reason, explicitEpoch: explicitEpoch, silent: silent)
         } else {
-            SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
-                                            message: "Sync skipped — no pairing file imported"))
+            lastResult = ResultSummary(date: Date(), success: false,
+                                       message: "No pairing credential — pair this iPhone (iOS 27) or import a pairing file",
+                                       duration: 0)
+            if !silent {
+                SharedStore.appendSyncLog(.init(date: Date(), channel: .lockdown, outcome: .failure,
+                                                message: "Sync skipped — no pairing credential (self-pair on iOS 27 or import a file)"))
+            }
             return false
         }
 

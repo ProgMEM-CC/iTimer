@@ -15,6 +15,7 @@ struct SettingsView: View {
     @EnvironmentObject private var tunnel: TunnelMonitor
     @EnvironmentObject private var syncEngine: LockdownSyncEngine
     @EnvironmentObject private var ntp: NTPServerEngine
+    @ObservedObject private var rulesServer = LocalhostRulesServer.shared
 
     /// Which file the single importer is presenting for. Non-nil while the
     /// sheet is up; set BEFORE `showingImporter` flips true and cleared in
@@ -242,44 +243,18 @@ struct SettingsView: View {
                 })
     }
 
-    /// The Pairing Method dropdown: selecting Self Pair below iOS 27 is
-    /// refused (the item is also grayed out); on 27 both routes are valid.
-    private var pairingMethodBinding: Binding<PairingMethod> {
-        Binding(get: { settings.pairingMethod },
-                set: { method in
-                    guard method != .selfPair || SettingsStore.supportsSelfPairing else { return }
-                    settings.pairingMethod = method
-                    syncEngine.noteConfigurationChanged()
-                })
-    }
-
-    /// One-line explanation under the picker of what the chosen route means
-    /// and what it needs.
-    private var pairingMethodFootnote: String {
-        switch settings.pairingMethod {
-        case .pairingFile:
-            var text = PairingMethod.pairingFile.subtitle
-            if PairingStore.shared.record == nil, PairingStore.shared.rpRecord == nil {
-                text += " — no pairing file imported yet (see Imports above)."
-            }
-            return text
-        case .selfPair:
-            if !SettingsStore.supportsSelfPairing {
-                return "Grayed out — Self Pairing needs iOS 27; this iPhone runs \(SettingsStore.osVersionLabel)."
-            }
-            if PairingStore.shared.rpRecord == nil {
-                return "Selected, but this iPhone is not self-paired yet — use Pair This iPhone below first."
-            }
-            return PairingMethod.selfPair.subtitle
-        }
-    }
-
-    /// Side effects of switching engine mode: start/stop the engines.
+    /// Side effects of switching engine mode: start/stop the engines. The
+    /// localhost rules server follows the NTP server (the document points
+    /// Clash at the NTP bind address, so it is only meaningful while that
+    /// server is up) but can also be forced on in its own section.
     private func applyEngineConsequences() {
         switch settings.engineMode {
         case .ntpServer:
             NTPServerEngine.shared.start(port: settings.ntpPort,
                                          bind: settings.ntpBind.host)
+            if settings.localhostRulesEnabled {
+                LocalhostRulesServer.shared.start()
+            }
         case .lockdownPairing:
             NTPServerEngine.shared.stop()
             InterceptorManager.shared.update(state: false)
@@ -295,6 +270,25 @@ struct SettingsView: View {
     private func restartNTPIfNeeded() {
         guard settings.engineMode == .ntpServer, ntp.isRunning else { return }
         ntp.start(port: settings.ntpPort, bind: settings.ntpBind.host)
+    }
+
+    /// Localhost rules server on/off: start or stop serving the Clash
+    /// override document immediately.
+    private var localhostRulesBinding: Binding<Bool> {
+        Binding(get: { settings.localhostRulesEnabled },
+                set: { on in
+                    settings.localhostRulesEnabled = on
+                    if on {
+                        LocalhostRulesServer.shared.start()
+                    } else {
+                        LocalhostRulesServer.shared.stop()
+                    }
+                })
+    }
+
+    /// Tiny confirmation haptic after a copy tap.
+    private func copyHaptic() {
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     // MARK: Imports
@@ -369,26 +363,15 @@ struct SettingsView: View {
     private var lockdownSections: some View {
         Group {
             Section {
-                // THE dropdown: which route clock pushes take. Self Pair is
-                // grayed out below iOS 27 (the phone's RemotePairing
-                // infrastructure does not exist there); Pairing File stays
-                // selectable on every version, 16 through 27.
-                Picker("Pairing Method", selection: pairingMethodBinding) {
-                    Text(PairingMethod.pairingFile.title).tag(PairingMethod.pairingFile)
-                    Text(PairingMethod.selfPair.title)
-                        .tag(PairingMethod.selfPair)
-                        .foregroundColor(SettingsStore.supportsSelfPairing
-                                         ? .primary : Color.secondary.opacity(0.4))
-                }
-                .tint(DesignSystem.accent)
                 LabeledRow(label: "This iPhone", value: SettingsStore.osVersionLabel)
-                Text(pairingMethodFootnote)
+                LabeledRow(label: "Active route", value: activeRouteLabel)
+                Text("Pushes route automatically — no method to pick: a self-pairing record (iOS 27, no VPN needed) wins when present; otherwise the imported pairing file goes over the VPN tunnel.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             } header: {
-                SectionHeader(title: "Pairing Method")
+                SectionHeader(title: "Lockdown Push Route")
             } footer: {
-                SectionFooter(text: PairingMethod.selfPair.subtitle)
+                SectionFooter(text: "Self Pair (iOS 27 RemotePairing, RSD tunnel) or Pairing File (classic lockdownd over StosVPN / LocalDevVPN) — whichever credential exists is used. A self-pairing record always wins because it needs no tunnel.")
             }
 
             // Self-pairing controls: only meaningful when the route is (or
@@ -475,149 +458,145 @@ struct SettingsView: View {
                 }
             }
 
-            // Pairing File section: import / paste / paired-device rows. Only
-            // shown when that method is selected — with Self Pair active the
-            // classic-file UI disappears entirely so each route shows only
-            // its own controls.
-            if settings.pairingMethod == .pairingFile {
-                Section {
-                    Button {
-                        importKind = .pairing
-                        showingImporter = true
-                    } label: {
-                        Label("Import Pairing File", systemImage: "square.and.arrow.down")
-                            .foregroundColor(.primary)
-                    }
-                    Button {
-                        showingPastePairing = true
-                    } label: {
-                        Label("Paste Pairing Text", systemImage: "doc.on.clipboard")
-                            .foregroundColor(.primary)
-                    }
+            // Pairing File section: import / paste / paired-device rows.
+            // Always visible — the push route picks itself by whichever
+            // credential exists, so both credential sections stay shown.
+            Section {
+                Button {
+                    importKind = .pairing
+                    showingImporter = true
+                } label: {
+                    Label("Import Pairing File", systemImage: "square.and.arrow.down")
+                        .foregroundColor(.primary)
+                }
+                Button {
+                    showingPastePairing = true
+                } label: {
+                    Label("Paste Pairing Text", systemImage: "doc.on.clipboard")
+                        .foregroundColor(.primary)
+                }
 
-                    if let rec = pairing.record {
-                        VStack(alignment: .leading, spacing: DesignSystem.grid8) {
-                            HStack {
-                                MicroLabel(text: "PAIRED DEVICE")
-                                Spacer()
-                                StatusBadge(text: "Imported", kind: .positive)
-                            }
-                            LabeledRow(label: "Name", value: rec.deviceName)
-                            LabeledRow(label: "UDID", value: Self.shortened(rec.udid))
-                            LabeledRow(label: "HostID", value: Self.shortened(rec.hostID))
-                            LabeledRow(label: "System BUID", value: Self.shortened(rec.systemBUID))
-                            HStack {
-                                Button("Replace") {
-                                    importKind = .pairing
-                                    showingImporter = true
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                Button(role: .destructive) { showingDeletePairingConfirm = true } label: {
-                                    Text("Delete")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .tint(.red)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } else if PairingStore.shared.rpRecord != nil {
-                        // No classic record, but an RP-format file was
-                        // imported — that IS this method's credential on
-                        // iOS 26.4+/27 (the phone rejects classic records).
+                if let rec = pairing.record {
+                    VStack(alignment: .leading, spacing: DesignSystem.grid8) {
                         HStack {
-                            MicroLabel(text: "RP-FORMAT RECORD")
+                            MicroLabel(text: "PAIRED DEVICE")
                             Spacer()
                             StatusBadge(text: "Imported", kind: .positive)
                         }
-                        Text("The imported file is RemotePairing-format, so its pushes travel the phone's RSD listener (no VPN tunnel needed).")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    } else {
-                        Text("No pairing file imported yet — import one from idevice_pair, idevicepair or pymobiledevice3.")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    }
-                } header: {
-                    SectionHeader(title: "Pairing File (computer)")
-                } footer: {
-                    SectionFooter(text: "Classic lockdownd records (HostID / SystemBUID / certificates) or RP-format .mobiledevicepairing exports — the importer recognizes both. On iOS 26.4+ the phone rejects classic records, so use an RP-format file there.")
-                }
-
-                Section {
-                    // Tunnel preset picker.
-                    Picker("Tunnel Preset", selection: $settings.tunnelPreset) {
-                        ForEach(TunnelPreset.allCases) { preset in
-                            Text(preset.title).tag(preset)
+                        LabeledRow(label: "Name", value: rec.deviceName)
+                        LabeledRow(label: "UDID", value: Self.shortened(rec.udid))
+                        LabeledRow(label: "HostID", value: Self.shortened(rec.hostID))
+                        LabeledRow(label: "System BUID", value: Self.shortened(rec.systemBUID))
+                        HStack {
+                            Button("Replace") {
+                                importKind = .pairing
+                                showingImporter = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Button(role: .destructive) { showingDeletePairingConfirm = true } label: {
+                                Text("Delete")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(.red)
                         }
                     }
-                    .tint(DesignSystem.accent)
-
-                    if settings.tunnelPreset == .custom {
-                        TextField("IP address", text: $settings.customHost)
-                            .keyboardType(.decimalPad)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                        TextField("Port", text: $settings.customPort)
-                            .keyboardType(.numberPad)
-                    }
-
-                    // Tunnel status with quick-launch.
+                    .padding(.vertical, 4)
+                } else if PairingStore.shared.rpRecord != nil {
+                    // No classic record, but an RP-format file was imported —
+                    // it pushes over the RSD listener, no VPN tunnel needed.
                     HStack {
-                        Text("Tunnel status")
+                        MicroLabel(text: "RP-FORMAT RECORD")
                         Spacer()
-                        if tunnel.tunnelActive {
-                            StatusBadge(text: "Lockdown Tunnel Active", kind: .positive)
-                        } else if tunnel.anyTunnelActive {
-                            StatusBadge(text: "Tunnel (other subnet)", kind: .neutral)
-                        } else {
-                            StatusBadge(text: "Tunnel Not Detected", kind: .warning)
-                        }
+                        StatusBadge(text: "Imported", kind: .positive)
                     }
-                    // Every discovered utun with address + MTU (sing-box / Clash
-                    // TUN devices appear here with their configured MTU).
-                    ForEach(tunnel.tunnelDetails) { info in
-                        LabeledRow(label: info.id,
-                                   value: "\(info.address) · MTU \(info.mtu)\(info.isLockdown ? " · lockdown" : "")")
-                    }
-                    if !tunnel.tunnelActive {
-                        HStack(spacing: DesignSystem.grid8) {
-                            Button {
-                                Task { await TunnelController.open(.localDevVPN) }
-                            } label: {
-                                Label("LocalDevVPN", systemImage: "arrow.up.forward.app")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button {
-                                Task { await TunnelController.open(.stosVPN) }
-                            } label: {
-                                Label("StosVPN", systemImage: "arrow.up.forward.app")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        Text("Quick-launch opens the VPN app when it is installed.")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-
-                    // Port mode (standard vs RemoteXPC/CoreDevice).
-                    Picker("Service", selection: $settings.lockdownPortMode) {
-                        ForEach(LockdownPortMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .tint(DesignSystem.accent)
-                } header: {
-                    SectionHeader(title: "Lockdown Clock Push")
-                } footer: {
-                    SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
+                    Text("The imported file is RemotePairing-format, so its pushes travel the phone's RSD listener (no VPN tunnel needed).")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("No pairing file imported yet — import one from idevice_pair, idevicepair or pymobiledevice3.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
+            } header: {
+                SectionHeader(title: "Pairing File (computer)")
+            } footer: {
+                SectionFooter(text: "Classic lockdownd records (HostID / SystemBUID / certificates) or RP-format .mobiledevicepairing exports — the importer recognizes both. On iOS 26.4+ the phone rejects classic records, so use an RP-format file there.")
+            }
+
+            Section {
+                // Tunnel preset picker.
+                Picker("Tunnel Preset", selection: $settings.tunnelPreset) {
+                    ForEach(TunnelPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                .tint(DesignSystem.accent)
+
+                if settings.tunnelPreset == .custom {
+                    TextField("IP address", text: $settings.customHost)
+                        .keyboardType(.decimalPad)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    TextField("Port", text: $settings.customPort)
+                        .keyboardType(.numberPad)
+                }
+
+                // Tunnel status with quick-launch.
+                HStack {
+                    Text("Tunnel status")
+                    Spacer()
+                    if tunnel.tunnelActive {
+                        StatusBadge(text: "Lockdown Tunnel Active", kind: .positive)
+                    } else if tunnel.anyTunnelActive {
+                        StatusBadge(text: "Tunnel (other subnet)", kind: .neutral)
+                    } else {
+                        StatusBadge(text: "Tunnel Not Detected", kind: .warning)
+                    }
+                }
+                // Every discovered utun with address + MTU (sing-box / Clash
+                // TUN devices appear here with their configured MTU).
+                ForEach(tunnel.tunnelDetails) { info in
+                    LabeledRow(label: info.id,
+                               value: "\(info.address) · MTU \(info.mtu)\(info.isLockdown ? " · lockdown" : "")")
+                }
+                if !tunnel.tunnelActive {
+                    HStack(spacing: DesignSystem.grid8) {
+                        Button {
+                            Task { await TunnelController.open(.localDevVPN) }
+                        } label: {
+                            Label("LocalDevVPN", systemImage: "arrow.up.forward.app")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            Task { await TunnelController.open(.stosVPN) }
+                        } label: {
+                            Label("StosVPN", systemImage: "arrow.up.forward.app")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Text("Quick-launch opens the VPN app when it is installed.")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+
+                // Port mode (standard vs RemoteXPC/CoreDevice).
+                Picker("Service", selection: $settings.lockdownPortMode) {
+                    ForEach(LockdownPortMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .tint(DesignSystem.accent)
+            } header: {
+                SectionHeader(title: "Lockdown Clock Push")
+            } footer: {
+                SectionFooter(text: "lockdownd over StosVPN / LocalDevVPN — works on any free Apple ID. Endpoint: \(settings.effectiveTunnelEndpoint.host):\(settings.effectiveTunnelEndpoint.port). sing-box / Clash users: their TUN shows up in the tunnel list above; lockdown needs the 10.7.0.x forwarder.")
             }
 
             Section {
@@ -681,7 +660,6 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
-                LabeledRow(label: "Active route", value: activeRouteLabel)
             } header: {
                 SectionHeader(title: "Auto-Sync on Drift")
             } footer: {
@@ -695,17 +673,13 @@ struct SettingsView: View {
         pairing.record != nil || pairing.rpRecord != nil
     }
 
-    /// Which route the next push will take, for the row under Sync Clock Now.
+    /// Which route the next push will take, for the Push Route header row.
+    /// Auto-routing: RP record wins (no tunnel needed), then the classic
+    /// file record over the tunnel, else nothing has been set up yet.
     private var activeRouteLabel: String {
-        switch settings.pairingMethod {
-        case .selfPair:
-            return PairingStore.shared.rpRecord != nil
-                ? "Self Pair · RSD tunnel" : "Self Pair · not paired yet"
-        case .pairingFile:
-            if PairingStore.shared.record != nil { return "Pairing File · tunnel" }
-            return PairingStore.shared.rpRecord != nil
-                ? "Pairing File · RP record via RSD" : "Pairing File · none imported"
-        }
+        if PairingStore.shared.rpRecord != nil { return "Self Pair · RSD tunnel" }
+        if PairingStore.shared.record != nil { return "Pairing File · VPN tunnel" }
+        return "No credential yet"
     }
 
     // MARK: Mode 2: Standalone NTP server
@@ -742,6 +716,37 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Localhost Rules Server", isOn: localhostRulesBinding)
+                    .tint(DesignSystem.accent)
+                if settings.localhostRulesEnabled {
+                    HStack {
+                        Text("Import URL")
+                        Spacer()
+                        Text(LocalhostRulesServer.url)
+                            .font(.footnote.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Button {
+                        UIPasteboard.general.string = LocalhostRulesServer.url
+                        copyHaptic()
+                    } label: {
+                        Label("Copy Import URL", systemImage: "doc.on.doc")
+                    }
+                    LabeledRow(label: "Server",
+                               value: rulesServer.isRunning ? "Listening on 127.0.0.1:9280" : "Starting…")
+                    Text("In Clash: Profiles › Import from URL, paste the URL, then apply the downloaded profile. iTimer serves the rules file right on this phone — no external host needed.")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+            } header: {
+                SectionHeader(title: "Localhost Rules (Clash Import from URL)")
+            } footer: {
+                SectionFooter(text: "Hosts the current domain list as a mihomo override at the URL above. The server binds 127.0.0.1 only; Clash on this phone fetches it directly. Toggle it off to stop serving.")
+            }
+
+            Section {
                 Picker("Copy snippet for", selection: $snippetProxy) {
                     ForEach(ProxyApp.allCases) { app in
                         Text(app.title).tag(app)
@@ -759,13 +764,53 @@ struct SettingsView: View {
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
                 Button {
                     UIPasteboard.general.string = snippetText
+                    copyHaptic()
                 } label: {
                     Label("Copy \(snippetProxy.title) Snippet", systemImage: "doc.on.doc")
                 }
+                Text("Snippets carry no comments — paste them straight into the tool's config.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             } header: {
                 SectionHeader(title: "External Proxy Routing")
             } footer: {
                 SectionFooter(text: "Map the imported domain list to \(settings.ntpBind.host):\(settings.ntpPort). Formats: sing-box and sing-box MT (JSON), Clash / mihomo (YAML hosts + fake-ip-filter), Shadowrocket, Surge, Stash, or dnsmasq for a LAN router.")
+            }
+
+            // Clash's GUI has no TUN/DNS field editor, so these are the
+            // exact values to retype into Clash by hand — one row per field,
+            // each with its own copy button.
+            Section {
+                ForEach(Array(RoutingSnippet.clashTUNFields(host: settings.ntpBind.host,
+                                                            port: settings.ntpPort,
+                                                            domains: settings.ntpDomains).enumerated()),
+                        id: \.offset) { _, field in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(field.label)
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Button {
+                                UIPasteboard.general.string = field.value
+                                copyHaptic()
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.footnote)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                        Text(field.value)
+                            .font(.footnote.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                SectionHeader(title: "Clash TUN — Manual Entry Fields")
+            } footer: {
+                SectionFooter(text: "Clash exposes no TUN editor, so enter these values by hand in Clash's settings: DNS hijack points at iTimer's server, the fake-ip filter keeps NTP domains resolving to it, and the rules force those flows DIRECT. Tap the copy icon next to a row to copy just that value.")
             }
         }
     }
@@ -1111,7 +1156,7 @@ struct SettingsView: View {
         } header: {
             SectionHeader(title: "Automation & Shortcuts")
         } footer: {
-            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://speed runs Time Rush; itimer://schedule adds virtual-time events; itimer://pair starts self-pairing on iOS 27 or switches the Pairing Method with ?method=self|file.")
+            SectionFooter(text: "Use these URLs from the Shortcuts app, scripts or other apps. Every action also logs to the sync log. itimer://speed runs Time Rush; itimer://schedule adds virtual-time events; itimer://pair starts self-pairing on iOS 27 (pushes route automatically by whichever credential exists).")
         }
     }
 
@@ -1130,8 +1175,7 @@ struct SettingsView: View {
     itimer://schedule?clear=1
     itimer://alarm?style=haptic
     itimer://pair              (self-pair, iOS 27)
-    itimer://pair?method=file
-    itimer://pair?status=1
+    itimer://pair?status=1     (records + active route)
     itimer://deep          (on)
     itimer://deep?off=1    (off)
     itimer://deep?step=1   (one roll now)
