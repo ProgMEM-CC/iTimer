@@ -34,9 +34,10 @@ final class LocalhostRulesServer: ObservableObject {
         do {
             let params = NWParameters.tcp
             // Loopback-only: the document is for THIS phone's Clash.
-            if let loopback = IPv4Address("127.0.0.1") {
+            if let loopback = IPv4Address("127.0.0.1"),
+               let port = NWEndpoint.Port(rawValue: Self.port) {
                 params.requiredLocalEndpoint =
-                    NWEndpoint.hostPort(host: .ipv4(loopback), port: Self.port)
+                    NWEndpoint.hostPort(host: .ipv4(loopback), port: port)
             }
             params.allowLocalEndpointReuse = true
             let l = try NWListener(using: params)
